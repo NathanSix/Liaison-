@@ -20,7 +20,9 @@ N.heading = (br, manhattan) => {
   if (manhattan) { const r = (br - 29 + 360) % 360; return r < 45 || r >= 315 ? 'uptown' : r < 135 ? 'east' : r < 225 ? 'downtown' : 'west'; }
   return ['north', 'northeast', 'east', 'southeast', 'south', 'southwest', 'west', 'northwest'][Math.round(br / 45) % 8];
 };
-/* steps: [{at: metres from start, line index, text, name}] */
+const SHORT = { Street: 'St', Avenue: 'Ave', Boulevard: 'Blvd', Place: 'Pl', Road: 'Rd', Square: 'Sq', Drive: 'Dr', Parkway: 'Pkwy', Lane: 'Ln', Plaza: 'Plz' };
+N.short = n => n.replace(/^(West|East|North|South) (?=\S)/, (m, d) => d[0] + ' ').replace(/ (Street|Avenue|Boulevard|Place|Road|Square|Drive|Parkway|Lane|Plaza)\b(?=$| (?:North|South|East|West)$)/, (m, w) => ' ' + SHORT[w]);
+/* steps: [{at: metres from start, line index, text for the screen, say for the voice}] */
 N.moves = (coords, names, dest, manhattan) => {
   const cum = N.cum(coords), total = cum[cum.length - 1];
   let idx = dp(coords, 14);
@@ -31,13 +33,12 @@ N.moves = (coords, names, dest, manhattan) => {
   const m = []; for (const l of legs) { const p = m[m.length - 1]; if (p && Math.abs(diff(p.br, l.br)) < 32) { p.b = l.b; p.br = N.bearing(coords[p.a], coords[p.b]); } else m.push({ ...l }); }
   const nameFor = l => { const best = {}; for (const n of names || []) { if (!n.name) continue; const o = Math.min(n.to, cum[l.b]) - Math.max(n.from, cum[l.a]); if (o > 0) best[n.name] = (best[n.name] || 0) + o; } const k = Object.keys(best).sort((a, b) => best[b] - best[a])[0]; return k && best[k] > Math.min(25, (cum[l.b] - cum[l.a]) * .25) ? k : ''; };
   const steps = m.map((l, i) => {
-    const h = N.heading(l.br, manhattan), nm = nameFor(l), on = nm ? ' on ' + nm : '';
-    let text, turn = 0;
-    if (!i) text = 'Head ' + h + on;
-    else { turn = diff(m[i - 1].br, l.br); const side = turn < 0 ? 'left' : 'right', a = Math.abs(turn); text = (a > 155 ? 'Turn around' : a < 50 ? 'Bear ' + side : 'Turn ' + side) + on + ', heading ' + h; }
-    return { at: cum[l.a], i: l.a, text, turn, len: cum[l.b] - cum[l.a] };
+    const h = N.heading(l.br, manhattan), nm = nameFor(l), way = x => x ? ' on ' + x : ''; let f, turn = 0;
+    if (!i) f = x => 'Head ' + h + way(x);
+    else { turn = diff(m[i - 1].br, l.br); const side = turn < 0 ? 'left' : 'right', a = Math.abs(turn); f = x => (a > 155 ? 'Turn around' : a < 50 ? 'Bear ' + side : 'Turn ' + side) + way(x) + ', heading ' + h; }
+    return { at: cum[l.a], i: l.a, text: f(nm && N.short(nm)), say: f(nm), name: nm, turn, len: cum[l.b] - cum[l.a] };
   });
-  steps.push({ at: total, i: coords.length - 1, text: 'Arrive at ' + dest, turn: 0, len: 0, end: true });
+  steps.push({ at: total, i: coords.length - 1, text: 'Arrive at ' + dest, say: 'Arrive at ' + dest, turn: 0, len: 0, end: true });
   return { coords, cum, total, steps };
 };
 N.project = (p, rt) => { // nearest spot on the route
@@ -48,6 +49,9 @@ N.pointAt = (rt, m) => { let i = 0; while (i < rt.cum.length - 2 && rt.cum[i + 1
 N.next = (rt, along) => { const i = rt.steps.findIndex(s => s.at > along + 4); return i < 0 ? rt.steps.length - 1 : i; };
 N.feet = m => { const f = m * 3.28084; return f < 1000 ? Math.max(10, Math.round(f / (f < 200 ? 10 : 50)) * (f < 200 ? 10 : 50)) + ' ft' : (m / 1609.34).toFixed(1) + ' mi'; };
 N.fromOSRM = j => { const r = j.routes[0]; let d = 0; const names = []; for (const l of r.legs) for (const s of l.steps || []) { names.push({ name: s.name, from: d, to: d + s.distance }); d += s.distance; } return { line: r.geometry, names: names.filter(n => n.name) }; };
+/* Sidewalks have no names on the map, so ask which street runs beside the middle of each stretch. */
+N.askPoints = rt => { const out = []; for (const st of rt.steps) { if (st.end || st.name || st.len < 38) continue; for (const f of st.len > 130 ? [.25, .5, .75] : [.5]) out.push({ ll: N.pointAt(rt, st.at + st.len * f), at: st.at, len: st.len }); } return out.slice(0, 40); };
+N.addNames = (names, pts, ways) => { const by = new Map(); pts.forEach((p, i) => { const w = ways[i]; if (!w || !w.name || w.distance > 32) return; const m = by.get(p.at) || {}; m[w.name] = (m[w.name] || 0) + 1 + (32 - w.distance) / 100; by.set(p.at, m); }); for (const [at, m] of by) { const k = Object.keys(m).sort((a, b) => m[b] - m[a])[0], p = pts.find(x => x.at === at); names.push({ name: k, from: at, to: at + p.len }); } return names; };
 g.Nav = N;
 if (typeof module !== 'undefined') module.exports = N;
 })(typeof window !== 'undefined' ? window : globalThis);
