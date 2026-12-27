@@ -142,8 +142,9 @@ function segRows(leg, full) {
   }).join('') || '<span class="sg w"><i></i><span>' + (leg.m > 1 ? 'About ' + E.span(leg.m) : 'Right there') + '</span></span>';
 }
 const noticeHTML = (list, max) => list.slice(0, max || 9).map(a => '<span class="note">' + (a.bad ? '<b>Check this one.</b> ' : '') + mtaText(a.h) + '</span>').join('');
-const legWord = l => !l ? '' : ({ walk: 'a ' + E.span(l.m) + ' walk', train: E.span(l.m) + ' by train', car: E.span(l.m) + ' by car', far: E.span(l.m) + ' or more' })[l.mode] || E.span(l.m);
-const legAway = l => !l ? '' : l.mode === 'walk' ? 'a ' + E.span(l.m) + ' walk away' : E.span(l.m) + ' away' + ({ train: ' by train', car: ' by car' }[l.mode] || '');
+const an = m => (/^(8|11|18)\b/.test(E.span(m)) || /^8\d/.test(E.span(m)) ? 'an ' : 'a ') + E.span(m);
+const legWord = l => !l ? '' : ({ walk: an(l.m) + ' walk', train: E.span(l.m) + ' by train', car: E.span(l.m) + ' by car', far: E.span(l.m) + ' or more' })[l.mode] || E.span(l.m);
+const legAway = l => !l ? '' : l.mode === 'walk' ? an(l.m) + ' walk away' : E.span(l.m) + ' away' + ({ train: ' by train', car: ' by car' }[l.mode] || '');
 const hasTrip = l => l && (l.m > 1 || l.segs.length > 1);
 
 /* ---------- fixes ---------- */
@@ -546,18 +547,26 @@ async function seg() {
   stopWalk(); const s = curSeg(); nav.rt = null; nav.p = null; if (tab === 'go') { goPanel(); drawMap(); } if (!s) return;
   if (!s.w) { if (s.r) { say((s.chg ? 'Change here. ' : '') + 'Take the ' + s.r + ', ' + dirOf(s) + '. Get off at ' + s.to[0]); loadTrains(s); } if (tab === 'go') fit(); return; }
   const h = here(), paper = segStart(), near = h && E.miles(h.ll, s.w[1]) < 3; nav.far = h && !near; const a = near ? h.ll : paper, mine = nav, k = nav.i;
-  const rt = await route(a, s.w[1], s.w[0]); if (nav !== mine || nav.i !== k) return;
+  const rt = await route(a, s.w[1], s.w[0], !near); if (nav !== mine || nav.i !== k) return;
   nav.rt = rt; lastRoute = Date.now(); nav.said = -1; if (tab === 'go') { drawMap(); fit(); goPanel(); } if (near) track();
 }
 const rkey = (a, b) => [a, b].map(p => p[0].toFixed(4) + ',' + p[1].toFixed(4)).join('|');
 function keepRoute(k, c) { const ks = Object.keys(RT); if (ks.length > 220) ks.slice(0, 40).forEach(x => delete RT[x]); RT[k] = c; store.set('lz.rt2', RT); }
-async function fetchRoute(a, b) {
-  const j = await V.get('https://routing.openstreetmap.de/routed-foot/route/v1/foot/' + a[1].toFixed(6) + ',' + a[0].toFixed(6) + ';' + b[1].toFixed(6) + ',' + b[0].toFixed(6) + '?overview=full&steps=true', 'json'); if (!j.routes || !j.routes[0]) throw new Error('no route');
-  const c = N.fromOSRM(j); c.m = +(j.routes[0].distance / 1609.34).toFixed(3); keepRoute(rkey(a, b), c); return c;
+let osrmAt = 0;
+async function osrm(path) { const gap = Math.max(0, osrmAt + 1080 - Date.now()); osrmAt = Date.now() + gap; if (gap) await sleep(gap); return V.get('https://routing.openstreetmap.de/' + path, 'json'); }
+const llq = p => p[1].toFixed(6) + ',' + p[0].toFixed(6);
+async function fetchRoute(a, b, keep = true) {
+  const j = await osrm('routed-foot/route/v1/foot/' + llq(a) + ';' + llq(b) + '?overview=full&steps=true'); if (!j.routes || !j.routes[0]) throw new Error('no route');
+  const c = N.fromOSRM(j); c.m = +(j.routes[0].distance / 1609.34).toFixed(3); if (keep) keepRoute(rkey(a, b), c); return c;
 }
-async function route(a, b, name) {
-  let c = RT[rkey(a, b)]; const man = E.boro(a) === 'M' && E.boro(b) === 'M'; if (!c && HOSTED) try { c = await fetchRoute(a, b); } catch (e) {}
-  if (!c) { const r = N.moves([a, b], [], name, man); r.crow = true; return r; } return N.moves(N.decode(c.line), c.names, name, man);
+async function nameRoute(c, k) { // second question: what are these streets called
+  if (c.nm) return false; const pts = N.askPoints(N.moves(N.decode(c.line), c.names, '', false)); if (pts.length === 1) pts.push(pts[0]); if (!pts.length) { c.nm = 1; return false; }
+  const j = await osrm('routed-car/route/v1/driving/' + pts.map(p => llq(p.ll)).join(';') + '?overview=false&steps=false'); N.addNames(c.names, pts, j.waypoints || []); c.nm = 1; if (k && RT[k]) keepRoute(k, c); return true;
+}
+async function route(a, b, name, keep = true) {
+  const k = rkey(a, b); let c = RT[k]; const man = E.boro(a) === 'M' && E.boro(b) === 'M', make = c => N.moves(N.decode(c.line), c.names, name, man); if (!c && HOSTED) try { c = await fetchRoute(a, b, keep); } catch (e) {}
+  if (!c) { const r = N.moves([a, b], [], name, man); r.crow = true; return r; }
+  const rt = make(c); if (!c.nm && HOSTED) nameRoute(c, keep ? k : null).then(ok => { if (!ok) return; const s = make(c).steps; if (s.length === rt.steps.length) rt.steps = s; if (nav && nav.rt === rt && tab === 'go') goPanel(); }).catch(() => {}); return rt;
 }
 /* Real walking distances, once known, make every estimate better. */
 E.known = (a, b) => { const c = RT[rkey(a, b)]; return c && c.m && c.m < 3 * E.miles(a, b) + .4 ? c.m : null; };
@@ -596,7 +605,7 @@ function track() { // called on every new position
   const p = N.project(h.ll, nav.rt), left = nav.rt.total - p.along, direct = N.dist(h.ll, s.w[1]); nav.p = p;
   if (direct < 28 || (left < 18 && p.off < 30)) { nextSeg(); return; }
   if (p.off > 45 && !nav.rt.crow && !sim) { if (++offN >= 3 && Date.now() - lastRoute > 12000) { offN = 0; say('Finding a new way'); seg(); return; } } else offN = 0;
-  const k = N.next(nav.rt, p.along), st = nav.rt.steps[k], d = st.at - p.along; if (d < 45 && nav.said !== k) { nav.said = k; say(st.text); }
+  const k = N.next(nav.rt, p.along), st = nav.rt.steps[k], d = st.at - p.along; if (d < 45 && nav.said !== k) { nav.said = k; say(st.say); }
   if (tab === 'go') { goPanel(); if (follow) map.setView(h.ll, Math.max(map.getZoom(), 17), { animate: true }); }
 }
 function nextSeg() {
@@ -683,12 +692,12 @@ async function awake(on) { try { if (on && !wake && navigator.wakeLock) { wake =
 /* Every walk on the plan, saved ahead so it draws without a signal. The free routing server asks for one request a second. */
 function needWalks() {
   const list = [], n = now(); for (const d of S.days) { if (d.date < n.date) continue; const r = E.run(d, TRIP); let prev = d.start; for (const x of [...r.rows, r.back && { leg: r.back.leg, s: d.stay }]) { if (!x || !x.leg) continue; let a = prev.out || prev.ll; for (const g of x.leg.segs) { if (g.w) { const b = g.out || a; if (E.miles(b, g.w[1]) > .03 && E.miles(b, g.w[1]) < 3) list.push([b, g.w[1]]); a = g.w[1]; } else if (g.r) a = g.to[1]; } if (x.s.pts) { let q = x.s.ll; for (const p of x.s.pts) { list.push([q, p[1]]); q = p[1]; } } prev = x.s; } }
-  const seen = new Set(); return list.filter(([a, b]) => { const k = rkey(a, b); return !RT[k] && !seen.has(k) && seen.add(k); });
+  const seen = new Set(); return list.filter(([a, b]) => { const k = rkey(a, b); return !(RT[k] && RT[k].nm) && !seen.has(k) && seen.add(k); });
 }
 let topping = false, topMiss = 0;
 async function topUp() {
   if (topping || PREVIEW || sim || !navigator.onLine) return; topping = true; topMiss = 0;
-  try { for (;;) { const l = needWalks().filter(([a, b]) => !topUp.skip.has(rkey(a, b))); if (!l.length || topMiss > 3 || document.hidden) break; const [a, b] = l[0]; try { await fetchRoute(a, b); topMiss = 0; } catch (e) { topMiss++; topUp.skip.add(rkey(a, b)); } E.forget(); const st = $('#saved'); if (st) st.textContent = savedText(l.length - 1); await sleep(1250); } } finally { topping = false; if (tab === 'plan' && $('#sheet').hidden && !$('.drag')) renderPlan(); }
+  try { for (;;) { const l = needWalks().filter(([a, b]) => !topUp.skip.has(rkey(a, b))); if (!l.length || topMiss > 3 || document.hidden) break; const [a, b] = l[0], k = rkey(a, b); try { const c = RT[k] || await fetchRoute(a, b); E.forget(); await nameRoute(c, k); topMiss = 0; } catch (e) { topMiss++; topUp.skip.add(k); } const st = $('#saved'); if (st) st.textContent = savedText(l.length - 1); } } finally { topping = false; if (tab === 'plan' && $('#sheet').hidden && !$('.drag')) renderPlan(); }
 }
 topUp.skip = new Set();
 const savedText = n => n ? n + ' walking routes still to save. Keep the app open on wifi for a minute.' : 'Every planned walk is saved on this phone, so directions draw without a signal.';
