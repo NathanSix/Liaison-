@@ -1,0 +1,18 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Phone check</title><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="strict-origin-when-cross-origin">
+<style>body{font:17px/1.45 "Helvetica Neue",Helvetica,Arial,sans-serif;margin:0;background:#fff;color:#000}header{background:#000;color:#fff;padding:calc(env(safe-area-inset-top) + 18px) 20px 20px}header div{border-top:3px solid #fff;padding-top:12px}header a{display:inline-flex;align-items:center;min-height:44px;margin-bottom:8px;color:#fff;font-weight:700;text-decoration:none}h1{margin:0;font-size:32px;letter-spacing:-.02em}main{padding:16px 20px;max-width:640px}button{font:inherit;font-weight:700;background:#000;color:#fff;border:0;border-radius:8px;min-height:52px;width:100%}ul{list-style:none;padding:0;margin:14px 0}li{display:grid;grid-template-columns:1fr auto;gap:12px;padding:10px 0;border-top:1px solid #dcdfe2}li b{font-weight:700}.no{color:#b00d27}@media(prefers-color-scheme:dark){body{background:#000;color:#fff}header{background:#1c2023}button{background:#fff;color:#000}li{border-color:#2c3033}.no{color:#ff8f9f}}</style></head><body>
+<header><a href="./">&#8249; Back to the app</a><div><h1>Phone check</h1></div></header><main><p>This tests everything the app leans on. Nothing here is saved.</p><button id="g">Test my location</button><p id="loc" role="status"></p><ul id="o"></ul></main>
+<script src="share.js"></script>
+<script>
+const o=document.getElementById('o'),add=(n,r,ok)=>{const l=document.createElement('li'),a=document.createElement('span'),b=document.createElement('b');a.textContent=n;b.textContent=r;if(!ok)b.className='no';l.append(a,b);o.append(l)};
+document.getElementById('g').onclick=()=>{const p=document.getElementById('loc');p.textContent='Asking your phone…';navigator.geolocation.getCurrentPosition(x=>{p.textContent='Found you, to within about '+Math.round(x.coords.accuracy*3.28)+' feet. Directions will work.'},e=>{p.textContent=e.code===1?'Location is blocked. In Settings, open Privacy, Location Services, Safari Websites, and allow it.':'Could not get a location here. Try near a window.'},{enableHighAccuracy:true,timeout:20000})};
+const J=async(u,f)=>{const c=new AbortController(),t=setTimeout(()=>c.abort(),12000);try{const r=await fetch(u,{signal:c.signal});if(!r.ok)throw 0;return await f(r)}finally{clearTimeout(t)}};
+const T=[
+['Map pictures',()=>new Promise((y,n)=>{const i=new Image();i.onload=()=>y();i.onerror=n;i.src='https://tile.openstreetmap.org/15/9650/12315.png'})],
+['Walking directions',()=>J('https://routing.openstreetmap.de/routed-foot/route/v1/foot/-73.9857,40.7580;-73.9832,40.7536?overview=false',r=>r.json())],
+['Place search',()=>J('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=times%20square%20new%20york',r=>r.json())],
+['Weather',()=>J('https://api.open-meteo.com/v1/forecast?latitude=40.75&longitude=-73.99&daily=temperature_2m_max&forecast_days=1',r=>r.json())],
+['Live subway trains',()=>J('https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/nyct%2Fgtfs-bdfm',r=>r.arrayBuffer())],
+['Subway stairs',()=>J('https://data.ny.gov/resource/i9wp-a4ja.json?$limit=1',r=>r.json())],
+['Sharing between phones',()=>Share.reach(2)],['Locking the plan',async()=>{if(!(window.crypto&&crypto.subtle))throw 0}],['Photo storage',async()=>{if(!window.indexedDB)throw 0}],['Working without a signal',async()=>{if(!('serviceWorker' in navigator))throw 0}]];
+(async()=>{for(const[n,f]of T){try{await f();add(n,'Works',1)}catch(e){add(n,'Not working',0)}}})();
+</script></body></html>
