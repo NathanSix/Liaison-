@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Trip liaison</title>
+<meta name="claude:search" content="A personal day-by-day trip companion for a phone. Shows what to do now, when to leave, how long you can linger, and what to cut when the day stops fitting. The plan can be edited, reordered and rehearsed, and a map tab gives walking directions. Big status field that turns blue, orange or red. Also: itinerary app, travel planner, trip navigator.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Liaison">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#b9e0ef" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#123f52" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-180.png">
+<link rel="stylesheet" href="leaflet.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<form id="lock" hidden>
+  <h1>Trip liaison</h1>
+  <p>Enter the passcode to unlock the plan on this phone. You only do this once.</p>
+  <label for="pass">Passcode</label>
+  <input id="pass" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" inputmode="text">
+  <button class="btn big" type="submit">Unlock</button>
+  <p id="lockmsg" role="status"></p>
+</form>
+
+<div id="app" hidden>
+  <main>
+    <section id="v-now" class="view" aria-label="Now"></section>
+    <section id="v-plan" class="view" aria-label="Plan" hidden></section>
+    <section id="v-go" class="view" aria-label="Directions" hidden>
+      <div id="map"></div>
+      <div id="mapbtns"></div>
+      <div id="gopanel"></div>
+    </section>
+    <section id="v-trip" class="view" aria-label="Trip" hidden></section>
+  </main>
+  <div id="simbar" hidden></div>
+  <nav id="tabs" aria-label="Sections"></nav>
+</div>
+
+<div id="shade" hidden></div>
+<div id="sheet" role="dialog" aria-modal="true" hidden></div>
+<div id="toast" role="status" hidden></div>
+
+<script src="leaflet.js"></script>
+<script src="icons.js"></script>
+<script src="engine.js"></script>
+<script src="nav.js"></script>
+<script src="sealed.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
