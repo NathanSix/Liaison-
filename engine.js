@@ -258,10 +258,11 @@ E.solve = (day, trip, o = {}, others = []) => {
 };
 const gain = (a, b) => { const x = a.back ? a.back.t : 0, y = b.back ? b.back.t : 0; return x - y; };
 
+E.words = s => s.n; // how a place is called inside a sentence; the app gives a better one
 E.issueText = (x, day) => {
-  const s = day.stops.find(z => z.id === x.id) || {};
-  if (x.type === 'miss') return 'You would get to ' + s.n + ' ' + E.span(x.by) + ' too late.';
-  if (x.type === 'late') return 'You would be ' + E.span(x.by) + ' late for ' + s.n + '.';
+  const s = day.stops.find(z => z.id === x.id) || {}, as = E.words(s);
+  if (x.type === 'miss') return 'You would get to ' + as + ' ' + E.span(x.by) + ' too late.';
+  if (x.type === 'late') return 'You would be ' + E.span(x.by) + ' late for ' + as + '.';
   if (x.type === 'closed') return s.n + ' would be closing. You are ' + E.span(x.by) + ' over.';
   if (x.type === 'dayoff') return s.n + ' is closed on ' + day.name + '.';
   if (x.type === 'back') return 'You would be back ' + E.span(x.by) + ' past ' + E.clock(day.by) + '.';
@@ -270,11 +271,11 @@ E.issueText = (x, day) => {
 };
 // Plain sentence for what you lose by lingering past a given time.
 E.breakText = (x, day, when) => {
-  const s = day.stops.find(z => z.id === x.id) || {}, w = 'Stay past ' + E.clock(when) + ' and ';
-  if (x.type === 'miss') return w + 'you risk missing ' + s.n + '.';
-  if (x.type === 'late') return w + 'you are late for ' + s.n + '.';
+  const s = day.stops.find(z => z.id === x.id) || {}, as = E.words(s), w = 'Stay past ' + E.clock(when) + ' and ';
+  if (x.type === 'miss') return w + 'you risk missing ' + as + '.';
+  if (x.type === 'late') return w + 'you are late for ' + as + '.';
   if (x.type === 'back') return w + 'you get back after ' + E.clock(day.by) + '.';
-  return w + s.n + ' closes on you.';
+  return w + 'you run into closing time at ' + as + '.';
 };
 /* Starting times that changed between two runs, as {id: old start}. */
 E.moved = (a, b) => { const s = starts(a), o = {}; for (const x of b.rows) if (s[x.id] != null && Math.abs(s[x.id] - x.start) >= 5) o[x.id] = s[x.id]; if (a.back && b.back && Math.abs(a.back.t - b.back.t) >= 5) o._back = a.back.t; return o; };

@@ -11,7 +11,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Liaison">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="theme-color" content="#000000">
+<meta name="theme-color" content="#1b1936">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="icon-180.png">
@@ -20,7 +20,9 @@
 </head>
 <body>
 <form id="lock" hidden>
-  <div class="plate">
+  <div class="pic"><img id="lockpic" class="mos" alt="" width="624" height="204"></div>
+  <div class="five"></div>
+  <div class="in">
     <h1>Trip liaison</h1>
     <div id="lockhow"></div>
     <label for="pass">Passcode</label>
@@ -34,7 +36,7 @@
   <main>
     <section id="v-today" class="view" aria-label="Today"></section>
     <section id="v-plan" class="view" aria-label="Plan" hidden></section>
-    <section id="v-go" class="view" aria-label="Directions" hidden>
+    <section id="v-go" class="view" aria-label="Map" hidden>
       <div id="map"></div>
       <div id="mapback"></div>
       <div id="mapbtns"></div>
@@ -42,7 +44,7 @@
     </section>
     <section id="v-ideas" class="view" aria-label="Ideas" hidden></section>
     <section id="v-journal" class="view" aria-label="Journal" hidden></section>
-    <section id="v-trip" class="view" aria-label="Bookings and settings" hidden></section>
+    <section id="v-trip" class="view" aria-label="Bookings and more" hidden></section>
     <section id="v-check" class="view" aria-label="Phone check" hidden></section>
   </main>
   <div id="simbar" hidden></div>
@@ -57,6 +59,7 @@
 
 <script src="leaflet.js"></script>
 <script src="icons.js"></script>
+<script src="tiles.js"></script>
 <script src="transit.js"></script>
 <script src="engine.js"></script>
 <script src="plan.js"></script>
