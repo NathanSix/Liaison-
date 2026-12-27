@@ -16,14 +16,14 @@ const dp = (c, tol) => { // Douglas-Peucker, returns kept indices
   return [...keep].sort((a, b) => a - b);
 };
 N.cum = c => { let d = 0; return c.map((p, i) => d += i ? N.dist(c[i - 1], p) : 0); };
-N.heading = (br, manhattan) => {
-  if (manhattan) { const r = (br - 29 + 360) % 360; return r < 45 || r >= 315 ? 'uptown' : r < 135 ? 'east' : r < 225 ? 'downtown' : 'west'; }
+N.heading = (br, grid) => {
+  if (grid) { const r = (br - 29 + 360) % 360; return r < 45 || r >= 315 ? 'uptown' : r < 135 ? 'east' : r < 225 ? 'downtown' : 'west'; }
   return ['north', 'northeast', 'east', 'southeast', 'south', 'southwest', 'west', 'northwest'][Math.round(br / 45) % 8];
 };
 const SHORT = { Street: 'St', Avenue: 'Ave', Boulevard: 'Blvd', Place: 'Pl', Road: 'Rd', Square: 'Sq', Drive: 'Dr', Parkway: 'Pkwy', Lane: 'Ln', Plaza: 'Plz' };
 N.short = n => n.replace(/^(West|East|North|South) (?=\S)/, (m, d) => d[0] + ' ').replace(/ (Street|Avenue|Boulevard|Place|Road|Square|Drive|Parkway|Lane|Plaza)\b(?=$| (?:North|South|East|West)$)/, (m, w) => ' ' + SHORT[w]);
 /* steps: [{at: metres from start, line index, text for the screen, say for the voice}] */
-N.moves = (coords, names, dest, manhattan) => {
+N.moves = (coords, names, dest, grid) => {
   const cum = N.cum(coords), total = cum[cum.length - 1];
   let idx = dp(coords, 14);
   // fold in short jogs (crossings, sidewalk ends)
@@ -33,7 +33,7 @@ N.moves = (coords, names, dest, manhattan) => {
   const m = []; for (const l of legs) { const p = m[m.length - 1]; if (p && Math.abs(diff(p.br, l.br)) < 32) { p.b = l.b; p.br = N.bearing(coords[p.a], coords[p.b]); } else m.push({ ...l }); }
   const nameFor = l => { const best = {}; for (const n of names || []) { if (!n.name) continue; const o = Math.min(n.to, cum[l.b]) - Math.max(n.from, cum[l.a]); if (o > 0) best[n.name] = (best[n.name] || 0) + o; } const k = Object.keys(best).sort((a, b) => best[b] - best[a])[0]; return k && best[k] > Math.min(25, (cum[l.b] - cum[l.a]) * .25) ? k : ''; };
   const steps = m.map((l, i) => {
-    const h = N.heading(l.br, manhattan), nm = nameFor(l), way = x => x ? ' on ' + x : ''; let f, turn = 0;
+    const h = N.heading(l.br, grid), nm = nameFor(l), way = x => x ? ' on ' + x : ''; let f, turn = 0;
     if (!i) f = x => 'Head ' + h + way(x);
     else { turn = diff(m[i - 1].br, l.br); const side = turn < 0 ? 'left' : 'right', a = Math.abs(turn); f = x => (a > 155 ? 'Turn around' : a < 50 ? 'Bear ' + side : 'Turn ' + side) + way(x) + ', heading ' + h; }
     return { at: cum[l.a], i: l.a, text: f(nm && N.short(nm)), say: f(nm), name: nm, turn, len: cum[l.b] - cum[l.a] };

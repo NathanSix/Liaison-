@@ -88,6 +88,7 @@ const dark = (day, s, t) => { if (!s.light) return false; const u = E.sun(day.da
    o.done  Set of finished stop ids
    o.from  {id,ll} where you are, when not at a stop
    o.eta   when you reach the next stop, if you are on the way
+   o.to    which stop that was worked out for: put something else first and the way there is worked out afresh
    o.lead  minutes before you are free to start on the next one
    o.hold  extra minutes spent before moving on (used to measure slack); o.holdAt puts them at one stop instead */
 E.run = (day, trip, o = {}) => {
@@ -99,7 +100,7 @@ E.run = (day, trip, o = {}) => {
   stops.forEach((s, i) => {
     const here = !!o.at && o.at.id === s.id, next = stops[i + 1], h = E.hours(s, day.dow); let leg = null, arr, dep = t, why = '';
     if (here) arr = o.at.t;
-    else { leg = place ? E.leg(place, s, trip, t) : null; arr = t + (leg ? leg.m : 0); if (first && o.eta != null) arr = Math.max(o.now, o.eta) + (o.holdAt ? 0 : o.hold || 0); }
+    else { leg = place ? E.leg(place, s, trip, t) : null; arr = t + (leg ? leg.m : 0); if (first && o.eta != null && (!o.to || o.to === s.id)) arr = Math.max(o.now, o.eta) + (o.holdAt ? 0 : o.hold || 0); }
     let start = arr;
     if (s.fix) { const need = s.t - (s.by || 0); if (!here && arr > need) issues.push({ id: s.id, type: 'miss', by: Math.ceil(arr - need), i }); start = Math.max(here ? arr : 0, s.t); if (start > arr) why = 'fix'; }
     else {

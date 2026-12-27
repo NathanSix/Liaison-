@@ -5,17 +5,19 @@
 const P = {}, E = () => g.Engine, outOf = s => s.out || s.ll;
 const LUNCH = [690, 870], DINNER = [1050, 1230], NEVER = 4000, SKIP = [700, 1500, 3500, 3900];
 const mealOf = s => s.k !== 'food' ? 0 : s.bar ? 3 : s.dur >= 35 ? 1 : 2;     // 1 a proper meal, 2 a bite, 3 a bar
+const sweetOf = s => s.k === 'food' && (s.sw || s.pm || s.am && (s.dur || 0) < 35) ? 1 : 0;   // coffee, pastry, ice cream: goes with anything
 const LONG = 8, HEAVY = 5;   // hours out before a day starts to feel long, and how much that counts
 const USUAL = { shop: [600, 1200], see: [540, 1290], food: [480, 1320], wander: [480, 1380] };
 P.stays = s => !!(s.fix || s.flex || s.keep >= 3 || s.k === 'bed' || s.k === 'plane');
 
 /* days: [{day, fixed: stops that keep their place}], items: stops free to go anywhere.
-   An item with a list in `any` is one place out of several: the one that suits the route gets picked.
+   An item with a list in `any` is one place out of several: the one that suits the route gets picked. A longer visit
+   is not held against a place, and `lean` is how many extra minutes of travel the better-loved ones are worth.
    Returns {days: [[stops]], left: [stops], cost}. tick(0..1) is called as it works; return false from it to stop. */
 P.solve = async (days, trip, items, o = {}) => {
-  const e = E(), N = [], ix = new Map(), add = (s, x) => { const i = N.length; N.push({ s, i, dur: s.dur || 0, min: s.min || 0, keep: s.keep == null ? 1 : s.keep, meal: mealOf(s), at: s.tm === 'at', by: s.by || 0, out: e.city(outOf(s)), city: e.city(s.ll), ...x }); return i; };
+  const e = E(), N = [], ix = new Map(), add = (s, x) => { const i = N.length; N.push({ s, i, dur: s.dur || 0, min: s.min || 0, keep: s.keep == null ? 1 : s.keep, meal: mealOf(s), sw: sweetOf(s), at: s.tm === 'at', by: s.by || 0, out: e.city(outOf(s)), city: e.city(s.ll), ...x }); return i; };
   const D = days.map((d, k) => { const c = (trip.wx || {})[d.day.city] || d.day.start.ll, sun = e.sun(d.day.date, c), r = { k, day: d.day, id: d.day.id, dow: d.day.dow, go: d.day.go, by: d.day.by, sun, s0: add(d.day.start, { home: 1 }), s1: d.day.stay ? add({ ...d.day.stay, k: 'x' }, { home: 1 }) : -1 }; r.seq = d.fixed.map(s => add(s, { lock: 1 })); return r; });
-  const G = items.map(s => (s.any || [s]).map(x => add(x, {}))), gid = new Map(), face = g => N[G[g][0]], T = new Int16Array(N.length * N.length).fill(-1);
+  const G = items.map(s => { const l = s.any || [s], mid = l.reduce((a, x) => a + (x.dur || 0), 0) / l.length; return l.map(x => add(x, l.length > 1 ? { bias: -(x.lean || 0) - ((x.dur || 0) - mid) / 60 * 22 } : {})); }), gid = new Map(), face = g => N[G[g][0]], T = new Int16Array(N.length * N.length).fill(-1);
   const leg = (a, b) => { const q = a * N.length + b; let m = T[q]; if (m < 0) { const l = e.leg(N[a].s, { ...N[b].s, via: null }, trip, 780); m = l.far ? 2000 : l.m + (l.mode === 'walk' ? 0 : 2); T[q] = m; } return m; };
   G.forEach((l, g) => l.forEach(i => gid.set(i, g))); let seed = o.seed || 7; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
   const T0 = () => performance.now(); let slice = T0(), told = 0; const breathe = async f => { if (T0() - slice < 22) return true; await new Promise(r => setTimeout(r, 0)); slice = T0(); told = Math.max(told, f); return !o.tick || o.tick(told) !== false; };
@@ -26,7 +28,7 @@ P.solve = async (days, trip, items, o = {}) => {
 
   const held = new Map();
   const cost = (d, seq, note) => {
-    let t = d.go, p = d.s0, c = 0, go = 0, load = 0, ate = -1e4, bit = -1e4, meals = 0;
+    let t = d.go, p = d.s0, c = 0, go = 0, load = 0, ate = -1e4, bit = -1e4, bitSw = 0, meals = 0; const kinds = [];
     for (let q = 0; q < seq.length; q++) {
       const n = N[seq[q]], s = n.s, m = leg(p, n.i), arr = t + m; go += m; let st = arr, end;
       if (s.fix) { if (arr > s.t - n.by) c += NEVER + (arr - s.t + n.by) * 20; st = s.t; end = st + n.dur; }
@@ -34,18 +36,21 @@ P.solve = async (days, trip, items, o = {}) => {
         const h = s.hours ? s.hours[d.dow] : undefined; if (h === null) c += 9000; if (h && st < h[0]) st = h[0]; if (s.t != null && st < s.t) st = s.t; if (n.at && arr > s.t + 5) c += NEVER + (arr - s.t) * 20;
         if (n.meal === 1 && !n.at && !n.lock) { // dinner is not at four in the afternoon
           const was = st; if (st > 630 && st < LUNCH[0]) st = LUNCH[0]; else if (st > LUNCH[1] + (meals ? 0 : 60) && st < DINNER[0]) st = DINNER[0]; if (h && st + n.min > h[1]) st = was; if (note && st > was) note(n, st);
-          c += st < 630 ? 12 : st < LUNCH[0] ? 0 : st <= LUNCH[1] ? 0 : st < DINNER[0] ? (st - LUNCH[1]) * .6 : Math.max(0, st - DINNER[1]) * .7;
+          c += st < 630 ? s.am ? 4 : 45 : st < LUNCH[0] ? 0 : st <= LUNCH[1] ? 0 : st < DINNER[0] ? (st - LUNCH[1]) * .6 : Math.max(0, st - DINNER[1]) * .7;
         }
         st = e.slot(s, st); end = s.lv != null ? Math.max(st + n.min, s.lv) : st + n.dur;
         if (s.flex) { const x = N[seq[q + 1]]; if (x && x.s.fix) end = Math.max(Math.min(end, x.s.t - x.by - leg(n.i, x.i)), st + n.min); }
         if (h) { if (st + n.min > h[1]) c += NEVER + (st + n.min - h[1]) * 20; else if (end > h[1]) { c += (end - h[1]) * .8; end = h[1]; } }
+        const idle = st - arr; if (idle > 75) c += (idle - 75) * .08; if (n.lock) c += Math.min(75, idle) * .2; // an afternoon of nothing before check-in counts too
         if (!n.lock) {
-          c += Math.min(75, st - arr) * (q ? .45 : .25); load += end - st; if (n.at) c += Math.max(0, arr - s.t + 10) * 3; if (s.light && (st + Math.min(25, n.dur) > d.sun.set || st < d.sun.rise)) c += 1600;
+          if (s.cat) { if (kinds.includes(s.cat)) c += 45; kinds.push(s.cat); } // the second coffee is for another day
+          c += (n.bias || 0) + Math.min(75, idle) * (q ? .45 : .25); load += end - st; if (n.at) c += Math.max(0, arr - s.t + 10) * 3; if (s.light && (st + Math.min(25, n.dur) > d.sun.set || st < d.sun.rise)) c += 1600;
           const u = s.u || (h === undefined && !n.at && USUAL[s.k]); if (u && !n.at) { const w = s.u ? 1.5 : .5; c += Math.max(0, u[0] - st) * w + Math.max(0, end - u[1]) * w; }
           if (s.am) c += Math.max(0, st - 690) * .35;
+          if (s.pm) c += Math.max(0, 780 - st) * .35;
           if (n.meal === 3) c += Math.max(0, 960 - st) * .4;
         }
-        if (n.meal === 1) { if (st - ate < 165) c += 40 + (165 - st + ate) * 2; else if (st - bit < 75) c += 18; ate = bit = end; meals++; } else if (n.meal === 2) { if (st - bit < 90) c += 26; if (!s.am && !n.lock) c += Math.max(0, 660 - st) * .3; bit = end; }
+        if (n.meal === 1) { if (st - ate < 165) c += 40 + (165 - st + ate) * 2; else if (st - bit < 120) c += bitSw ? st - bit < 45 ? 8 : 0 : 18 + (120 - st + bit) * .5; ate = bit = end; bitSw = 0; meals++; } else if (n.meal === 2) { if (st - bit < 120) c += n.sw || bitSw ? st - bit < 60 && n.sw === bitSw ? 14 : 0 : 26 + (120 - st + bit) * .4; if (!s.am && !n.lock) c += Math.max(0, 660 - st) * .3; bit = end; bitSw = n.sw; }
       }
       t = end; p = n.i;
     }
@@ -57,8 +62,8 @@ P.solve = async (days, trip, items, o = {}) => {
   const want = n => SKIP[n.keep] + (n.at ? 300 : 0);
   const put = (S, C, g) => { // cheapest place for one item, or leave it out
     const l = G[g]; let best = want(face(g)), bd = -1, bq = 0, bi = -1, second = best; const taken = l.length > 1 && new Set(S.flatMap(q => q.map(i => N[i].s.id)));
-    for (const i of l) { const n = N[i]; if (taken && taken.has(n.s.id)) continue; const pull = n.s.lean || 0;
-      for (const d of D) { if (n.s.on && n.s.on !== d.id) continue; const s = S[d.k], base = C[d.k]; for (let q = 0; q <= s.length; q++) { if (!ok(d, s, q, n)) continue; const v = of(d, [...s.slice(0, q), i, ...s.slice(q)]) - base + pull; if (v < best) { second = best; best = v; bd = d.k; bq = q; bi = i; } else if (v < second) second = v; } } }
+    for (const i of l) { const n = N[i]; if (taken && taken.has(n.s.id)) continue; 
+      for (const d of D) { if (n.s.on && n.s.on !== d.id) continue; const s = S[d.k], base = C[d.k]; for (let q = 0; q <= s.length; q++) { if (!ok(d, s, q, n)) continue; const v = of(d, [...s.slice(0, q), i, ...s.slice(q)]) - base; if (v < best) { second = best; best = v; bd = d.k; bq = q; bi = i; } else if (v < second) second = v; } } }
     return { best, bd, bq, bi, gap: second - best };
   };
   const place = (S, C, w) => { if (w.bd < 0) return false; S[w.bd] = [...S[w.bd].slice(0, w.bq), w.bi, ...S[w.bd].slice(w.bq)]; C[w.bd] = of(D[w.bd], S[w.bd]); return true; };
