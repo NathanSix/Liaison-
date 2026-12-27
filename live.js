@@ -24,6 +24,7 @@ V.parse = buf => {
     out.push(t); }); });
   return out;
 };
+V.ping = () => get(BASE + 'nyct%2Fgtfs-l', 'arrayBuffer');
 const cache = {};
 async function feed(k) { const c = cache[k]; if (c && Date.now() - c.t < 20000) return c.p; const p = get(BASE + 'nyct%2Fgtfs' + k, 'arrayBuffer').then(V.parse); cache[k] = { t: Date.now(), p }; p.catch(() => { delete cache[k]; }); return p; }
 /* Next trains that really go from the ride's first station to its last: [{r, dep, arr, last}] in epoch seconds. */

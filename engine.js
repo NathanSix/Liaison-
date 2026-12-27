@@ -154,8 +154,8 @@ E.sealed = (prev, next) => !!(prev && next && (prev.flex && next.fix || next.fle
 
 /* What a day looks like with a stop put in at position i. */
 E.insertAt = (day, trip, stop, i, o = {}, base) => {
-  base = base || E.run(day, trip, o); const ns = clone(stop), d = { ...day, stops: [...day.stops.slice(0, i), ns, ...day.stops.slice(i)] }, r = E.run(d, trip, o), row = r.rows.find(x => x.id === ns.id);
-  return { i, day: d, run: r, bad: badness(r) - badness(base), extra: travel(r) - travel(base), slip: slipOf(base, r), start: row.start, row, issues: r.issues, after: i ? day.stops[i - 1] : day.start };
+  base = base || E.run(day, trip, o); const ns = clone(stop), d = { ...day, stops: [...day.stops.slice(0, i), ns, ...day.stops.slice(i)] }, r = E.run(d, trip, o), row = r.rows.find(x => x.id === ns.id), was = starts(base);
+  return { i, day: d, pushed: r.rows.filter(x => was[x.id] != null && x.start - was[x.id] > 10).length, run: r, bad: badness(r) - badness(base), extra: travel(r) - travel(base), slip: slipOf(base, r), start: row.start, row, issues: r.issues, after: i ? day.stops[i - 1] : day.start };
 };
 // Best place in a day for a new stop.
 E.bestInsert = (day, trip, stop, o = {}) => {

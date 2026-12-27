@@ -1,6 +1,6 @@
 (function () {
 'use strict';
-const E = window.Engine, N = window.Nav, X = window.Transit, V = window.Live, J = window.Journal;
+const E = window.Engine, N = window.Nav, X = window.Transit, V = window.Live, J = window.Journal, P = window.Planner;
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)], clone = E.clone, sleep = n => new Promise(r => setTimeout(r, n));
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const ic = n => '<svg class="i" viewBox="0 0 24 24" aria-hidden="true">' + (window.ICONS[n] || '') + '</svg>';
@@ -38,24 +38,43 @@ const kName = { food: 'Food', see: 'Sight', shop: 'Shop', wander: 'Just wanderin
 
 /* ---------- state ---------- */
 const hash = o => { const s = JSON.stringify(o); let h = 5381; for (let i = 0; i < s.length; i++) h = (h * 33 ^ s.charCodeAt(i)) >>> 0; return h.toString(36); };
-const fresh = () => ({ v: 2, base: Object.fromEntries(TRIP.days.map(d => [d.id, hash(d)])), newer: {}, days: clone(TRIP.days), prog: {}, codes: {}, todo: {}, off: {}, ideas: [], cut: [], j: {}, set: { voice: false, pace: 20 } });
+/* Two plans live side by side: the suggested one, and your own, which starts with nothing but the bookings. They share one list of ideas. */
+const PLAN = ['days', 'cut', 'off', 'base', 'newer'], own = () => S.which === 'own', free = d => d.stops.filter(s => !P.stays(s));
+const begun = d => { const n = now(); if (d.date !== n.date) return d.date < n.date; const q = live(d); return !!(q.at || q.enroute || q.done.size); };
+const core = s => { const { auto, ...x } = s; if (auto) { x.t = null; delete x.tm; } return hash(x); };
+const suggested = () => ({ base: Object.fromEntries(TRIP.days.map(d => [d.id, hash(d)])), newer: {}, days: clone(TRIP.days), off: {}, cut: [] });
+function blankDay(t) { // bookings only, and nobody leaves earlier than the ticket needs
+  const d = clone(t); d.stops = d.stops.filter(P.stays); d.title = (TRIP.bare || {})[d.id] || d.name; const i = d.stops.findIndex(s => s.fix), tight = hardStart(t); if (!tight) d.go = 600; if (i < 1) return d;
+  const ok = q => { const r = E.run(q, TRIP); return !r.issues.length && r.rows.every(x => !x.s.flex || x.end - x.start >= x.s.dur); }, f = d.stops[0];
+  if (tight) while (d.go < 900 && ok({ ...d, go: d.go + 5 })) d.go += 5;
+  else for (let v = d.go; v < d.stops[i].t; v += 5) { const stops = [{ ...f, t: v, tm: 'from', auto: 1 }, ...d.stops.slice(1)]; if (ok({ ...d, stops })) d.stops = stops; else if (d.stops[0].auto) break; }
+  return d;
+}
+const blank = () => ({ base: Object.fromEntries(TRIP.days.flatMap(d => d.stops.filter(P.stays).map(s => [s.id, core(s)]))), newer: {}, off: {}, cut: [], days: TRIP.days.map(t => { const d = S && dayById(t.id); return d && begun(d) ? clone(d) : blankDay(t); }) });
+function usePlan(w) { if (w === S.which) return; const next = S.alt || (w === 'own' ? blank() : suggested()), keep = Object.fromEntries(PLAN.map(k => [k, S[k]])); Object.assign(S, next); S.alt = keep; S.which = w; stopWalk(); nav = null; }
+const fresh = () => ({ v: 2, which: 'mine', alt: null, ...suggested(), prog: {}, codes: {}, todo: {}, ideas: [], j: {}, set: { voice: false, pace: 20 } });
 /* An app update can bring a new plan. Days you have not touched take it; days you changed are left alone and you are asked. */
 function adopt(s) {
+  const p = s.which === 'own' ? s.alt || (s.alt = suggested()) : s, q = s.which === 'own' ? s : s.alt;
   for (const d of TRIP.days) {
-    const i = s.days.findIndex(x => x.id === d.id), h = hash(d);
-    if (i < 0) { s.days.push(clone(d)); s.base[d.id] = h; } else if (s.base[d.id] === h) continue;
-    else if (hash(s.days[i]) === s.base[d.id]) { s.days[i] = clone(d); s.base[d.id] = h; delete s.newer[d.id]; } else s.newer[d.id] = h;
+    const i = p.days.findIndex(x => x.id === d.id), h = hash(d);
+    if (i < 0) { p.days.push(clone(d)); p.base[d.id] = h; } else if (p.base[d.id] === h) continue;
+    else if (hash(p.days[i]) === p.base[d.id]) { p.days[i] = clone(d); p.base[d.id] = h; delete p.newer[d.id]; } else p.newer[d.id] = h;
+  }
+  if (q) for (const d of TRIP.days) for (const t of d.stops.filter(P.stays)) { // your own plan follows a booking when its details change
+    const h = core(t), was = q.base[t.id], day = q.days.find(x => x.id === d.id), k = day ? day.stops.findIndex(x => x.id === t.id) : -1; if (was === h) continue;
+    if (k >= 0 && core(day.stops[k]) === was) { const o = day.stops[k]; day.stops[k] = { ...clone(t), ...(o.auto ? { t: o.t, tm: o.tm, auto: 1 } : {}) }; } q.base[t.id] = h;
   }
   return s;
 }
 function save() { if (!sim && !store.set('lz.s', S)) toast('This phone is out of space for the app. The last change may not be kept.'); }
-const snap = () => JSON.stringify({ days: S.days, cut: S.cut, ideas: S.ideas, off: S.off });
+const snap = () => JSON.stringify({ ideas: S.ideas, which: S.which, alt: S.alt, ...Object.fromEntries(PLAN.map(k => [k, S[k]])) });
 const runs = () => Object.fromEntries(S.days.map(d => [d.id, E.run(d, TRIP, live(d) || {})]));
 /* Every change to the plan goes through here, so it can be undone and so the app can show what moved because of it. */
 function mutate(label, fn, o = {}) {
   if (!(o.series && o.series === series && Date.now() - movedAt < 20000)) { movedBase = runs(); undo.push(snap()); if (undo.length > 40) undo.shift(); }
   series = o.series || ''; fn(); save(); const after = runs(); moved = {}; movedAt = Date.now();
-  for (const d of S.days) { const m = E.moved(movedBase[d.id], after[d.id]); if (Object.keys(m).length) moved[d.id] = m; }
+  if (!o.quiet) for (const d of S.days) { const m = E.moved(movedBase[d.id], after[d.id]); if (Object.keys(m).length) moved[d.id] = m; }
   render(); if (label) toast(label, 'Undo', doUndo);
 }
 function doUndo() { const u = undo.pop(); if (!u) return; Object.assign(S, JSON.parse(u)); moved = {}; series = ''; save(); render(); toast('Undone'); }
@@ -102,7 +121,14 @@ function depart() {
 const goneHome = day => { const p = progFor(day.date), more = day.stops.some(s => !p.done.includes(s.id)); if (p.at) { p.done.push(p.at.id); p.log[p.at.id] = [p.at.t, now().min]; p.at = null; } p.dep = null; p.toStay = false; p.home = !more; if (more) { p.gone = [{ id: day.stay.id, n: day.stay.n, k: 'bed', ll: day.stay.ll }]; p.last = day.stay.id; } save(); };
 const withStop = (id, f) => { const d = dayWith(id); if (d) f(d.stops.find(s => s.id === id), d); };
 const setDay = d => { const i = S.days.findIndex(x => x.id === d.id); S.days[i] = clone(d); };
-function keepCut(list) { for (const s of list) if (s && !s.fix && s.k !== 'wander' && !S.ideas.some(c => c.id === s.id) && !S.cut.some(c => c.id === s.id)) S.cut.push(clone(s)); }
+function keepCut(list) { for (const s of list) { if (!s || s.fix || s.k === 'wander') continue; const i = S.ideas.find(c => c.id === s.id); if (i) i.no = 1; else if (!S.cut.some(c => c.id === s.id)) S.cut.push(clone(s)); } } // no: you took it off, so it is not planned again until you say so
+function toList(list) { // back on the list with whatever you changed about it
+  for (const s of list) { if (!s || s.fix || s.k === 'wander') continue; const { auto, no, ...x } = clone(s), i = S.ideas.findIndex(c => c.id === s.id); x.via = null; x.st = 'ok'; if (x.tm !== 'at') { x.t = null; delete x.tm; } if (i >= 0) { S.ideas[i] = { ...S.ideas[i], ...x }; delete S.ideas[i].no; } else S.ideas.push(x); S.cut = S.cut.filter(c => c.id !== s.id); }
+}
+const titleOf = d => { // your own plan names each day after what is on it, unless you named it
+  if (!own() || d.named) return d.title; const l = realStops(d).filter(s => s.k !== 'wander'); if (!l.length) return d.title; const top = l.slice().sort((a, b) => b.keep - a.keep || b.dur - a.dur).slice(0, 2).sort((a, b) => l.indexOf(a) - l.indexOf(b)).map(s => s.n);
+  return top.length > 1 && top.join(' and ').length <= 40 ? top.join(' and ') : top[0] + (l.length > 1 ? ' and more' : '');
+};
 
 /* ---------- small ui ---------- */
 // Only touch the page when something really changed, and never while a finger is down, so taps are not lost.
@@ -110,15 +136,20 @@ let pressing = false; const drawn = new WeakMap(), put = (el, h) => { if (drawn.
 addEventListener('pointerdown', () => { pressing = true; }, true); for (const t of ['pointerup', 'pointercancel']) addEventListener(t, () => setTimeout(() => { pressing = false; }, 60), true);
 let toastT;
 function toast(msg, act, fn) { const t = $('#toast'); t.innerHTML = '<span></span>' + (act ? '<button type="button"></button>' : ''); t.firstChild.textContent = msg; if (act) { t.lastChild.textContent = act; t.lastChild.onclick = () => { t.hidden = true; fn(); }; } t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, act ? 7000 : 4000); }
-let sheetBack = null, sheetKey = '';
-function sheet(html, title, key) {
-  const el = $('#sheet'), same = key && key === sheetKey && !el.hidden, top = same ? el.scrollTop : 0, open = same ? $$('#sheet details[open]').map(d => d.id) : [];
-  if (el.hidden) sheetBack = document.activeElement; sheetKey = key || '';
-  el.innerHTML = '<div class="sh"><h2>' + esc(title) + '</h2><button class="x" type="button" data-a="close" aria-label="Close">' + ic('x') + '</button></div>' + html;
+/* Sheets can open on top of each other. Each one knows how to draw itself again, so Back returns to the one before it. */
+let sheetBack = null, sheetKey = '', trail = [], redo = null, stepping = false, held = false;
+function sheet(html, title, key, again) {
+  const el = $('#sheet'), was = !el.hidden, same = was && key && key === sheetKey, top = same ? el.scrollTop : 0, open = same ? $$('#sheet details[open]').map(d => d.id) : [];
+  if (!was && !held) trail = []; else if (was && !same && !stepping && redo) trail.push(redo); held = false; redo = again || null;
+  if (!was) sheetBack = document.activeElement; sheetKey = key || '';
+  el.innerHTML = '<div class="sh">' + (trail.length ? '<button class="x" type="button" data-a="sback" aria-label="Back">' + ic('chevron-left') + '</button>' : '') + '<h2>' + esc(title) + '</h2><button class="x" type="button" data-a="close" aria-label="Close">' + ic('x') + '</button></div>' + html;
   open.forEach(id => { const d = id && document.getElementById(id); if (d) d.open = true; });
   el.setAttribute('aria-label', title); el.hidden = false; $('#shade').hidden = false; el.scrollTop = top; if (!same) $('#toast').hidden = true;
 }
-function closeSheet() { if (pend) commit(); $('#sheet').hidden = true; $('#shade').hidden = true; sheetKey = ''; if (sheetBack && sheetBack.isConnected) sheetBack.focus({ preventScroll: true }); }
+function closeSheet() { if (pend) commit(); if (sheetKey === 'job') job++; $('#sheet').hidden = true; $('#shade').hidden = true; sheetKey = ''; trail = []; redo = null; if (sheetBack && sheetBack.isConnected) sheetBack.focus({ preventScroll: true }); }
+// Go back to the sheet underneath, or draw one in its place after a choice has been made.
+function stepBack(f) { if (pend) commit(); const g = trail.pop(), was = redo; stepping = true; try { (f || g || closeSheet)(); } finally { stepping = false; } if (redo === was) closeSheet(); }
+const backBtn = (a, x = '') => '<button class="bk" type="button" data-a="' + a + '" ' + x + '>' + ic('chevron-left') + 'Back</button>';
 const chipset = (vals, cur, a, fmt = E.span, extra = '') => '<div class="chips">' + vals.map(v => '<button type="button" data-a="' + a + '" data-v="' + v + '" ' + extra + ' aria-pressed="' + (v === cur) + '">' + esc(fmt(v)) + '</button>').join('') + '</div>';
 const btn = (a, t, x = '', c = 'big') => '<button class="btn ' + c + '" type="button" data-a="' + a + '" ' + x + '>' + t + '</button>';
 const wxOf = day => wx && wx[day.date];
@@ -192,6 +223,8 @@ function renderToday() {
   if (o.home) {
     big = num(Math.max(1, o.lead), 'min to go'); h1 = 'Heading back to ' + day.stay.n; sub = nx ? 'The rest of the day waits for you there.' : '';
     btns = btn('home', 'We are back') + btn('navstay', 'Directions', '', 'line'); legCard = '<div class="blk"><h2>The way back</h2><div class="segs" style="margin-top:8px">' + segRows(o.home) + '</div></div>';
+  } else if (!day.stops.length) {
+    h1 = 'Nothing planned for today'; sub = waiting().length ? 'There are places waiting on your list.' : 'Go where you like. Add things as you find them.'; btns = btn('tab', waiting().length ? 'Open the list' : 'Look at the plan', 'data-t="' + (waiting().length ? 'ideas' : 'plan') + '"');
   } else if (!nx) {
     const away = r.back && hasTrip(r.back.leg) && !p.home;
     h1 = p.home ? 'That was ' + day.name : cur ? 'Last stop: ' + cur.n : 'That is everything for today';
@@ -222,9 +255,10 @@ function renderToday() {
   }
   if (nx && !o.home && hasTrip(nx.leg)) legCard = '<div class="blk"><h2>' + (o.enroute ? 'The way there' : 'Getting to ' + esc(nx.s.n)) + '</h2><button class="segs" type="button" data-a="leg" data-id="' + esc(nx.id) + '" style="margin-top:8px;display:block;width:100%">' + segRows(nx.leg) + '</button>' + noticeHTML(legNotices(nx.leg, day, Math.max(n.min, nx.leave)), 2) + '</div>';
   const latest = (o.at ? r.rows[0].end : Math.max(n.min, r.t0)) + slack, spare = latest - n.min;
-  const wander = bad || !nx || o.home || atGate || (cur && cur.fix) ? '' : '<div class="blk"><div class="amt"><b>' + (slack >= 720 ? 'No rush' : spare < 5 ? 'No slack' : E.span(spare)) + '</b><span class="mute">' + (o.enroute ? 'for detours on the way' : slack >= 720 ? '' : 'before anything breaks') + '</span></div><p style="margin-top:8px">' + esc(slack >= 720 ? 'Nothing left today is time sensitive.' : brk ? E.breakText(brk, day, latest) : '') + '</p><div class="rowb" style="margin-top:14px">' + btn('found', ic('sparkles') + 'We found something', '', 'soft') + btn('add', ic('plus') + 'Add a stop', 'data-d="' + day.id + '"', 'soft') + '</div></div>';
+  const more = '<div class="rowb" style="margin-top:14px">' + btn('found', ic('sparkles') + 'We found something', '', 'soft') + btn('add', ic('plus') + 'Add a stop', 'data-d="' + day.id + '"', 'soft') + '</div>';
+  const wander = !nx && !p.home && !o.home && day.stay.id !== 'home' ? '<div class="blk"><h2>Still going?</h2>' + more + '</div>' : bad || !nx || o.home || atGate || (cur && cur.fix) ? '' : '<div class="blk"><div class="amt"><b>' + (slack >= 720 ? 'No rush' : spare < 5 ? 'No slack' : E.span(spare)) + '</b><span class="mute">' + (o.enroute ? 'for detours on the way' : slack >= 720 ? '' : 'before anything breaks') + '</span></div><p style="margin-top:8px">' + esc(slack >= 720 ? 'Nothing left today is time sensitive.' : brk ? E.breakText(brk, day, latest) : '') + '</p>' + more + '</div>';
   const last = cur && !cur.fix ? cur : p.last && day.stops.find(s => s.id === p.last && !s.fix && s.k !== 'plane');
-  put(el, '<div class="field ' + (cls || altOf(day)) + '"><div class="wrap"><div class="top"><b>' + day.name.slice(0, 3) + ' ' + E.clock(n.min) + '</b><span>' + esc(wxText(day)) + '</span>' + ticketBtn + '</div><div class="plate">' + big + '<h1' + (big ? '' : ' style="margin-top:22px"') + '>' + esc(h1) + '</h1><p class="sub">' + esc(sub) + '</p><div class="rowb">' + btns + '</div>' + carStrip(day, r, o) + '</div></div></div><div class="wrap">' +
+  put(el, '<div class="field ' + (cls || altOf(day)) + '"><div class="wrap"><div class="top"><b>' + day.name.slice(0, 3) + ' ' + E.clock(n.min) + '</b><span>' + esc(wxText(day)) + '</span>' + ticketBtn + '</div><div class="plate">' + big + '<h1' + (big ? '' : ' style="margin-top:22px"') + '>' + esc(h1) + '</h1><p class="sub">' + esc(sub) + '</p><div class="rowb">' + btns + '</div>' + (day.stops.length ? carStrip(day, r, o) : '') + '</div></div></div><div class="wrap">' +
     (bad ? fixCard(day, o) : '') + (p.guess ? '<div class="blk"><p>I placed you by the clock. <button class="link" type="button" data-a="where">Not right?</button></p></div>' : '') + legCard + (last ? shootCard(last) : '') + wander +
     (left.length > (o.home ? 0 : 1) ? '<div class="blk"><h2>After that</h2><ul class="next">' + left.slice(o.home ? 0 : 1, 5).map(x => '<li><time>' + E.clock(x.start) + '</time><span><b>' + esc(x.s.n) + '</b><small>' + esc(cap([hasTrip(x.leg) ? legWord(x.leg) : '', x.s.cash ? 'bring cash' : ''].filter(Boolean).join(', '))) + '</small></span></li>').join('') + '</ul></div>' : !left.length ? tomorrow(day) : '') +
     '<div class="blk">' + (nx && !o.home && p.last !== day.stay.id && day.stay.id !== 'home' && !(cur && cur.fix) && (o.at || o.done.size) && !left.some(x => x.s.id === day.stay.id) ? btn('homenow', ic('bed-double') + 'Back to ' + esc(day.stay.n) + ' now', '', 'soft') : '') + '<div class="rowb"><button class="link" type="button" data-a="where">Change where we are</button>' + (!o.at && !o.enroute && !p.done.length ? '<button class="link" type="button" data-a="remorning">Change when we head out</button>' : '') + '</div></div></div>');
@@ -232,7 +266,7 @@ function renderToday() {
 }
 function renderMorning(el, day, n) {
   const first = E.run(day, TRIP).rows[0], opts = outOptions(day, n.min), top = el.scrollTop;
-  put(el, '<div class="field' + altOf(day) + '"><div class="wrap"><div class="top"><b>' + day.name.slice(0, 3) + ' ' + E.clock(n.min) + '</b><span>' + esc(wxText(day)) + '</span>' + ticketBtn + '</div><div class="plate"><h1 style="margin-top:14px;font-size:38px">' + esc(day.title) + '</h1><p class="sub">' + (first ? 'First up: ' + esc(first.s.n) + (hasTrip(first.leg) ? ', ' + legAway(first.leg) : '') + '.' : 'Nothing is planned yet.') + '</p></div></div></div><div class="wrap"><div class="blk"><h2>When are you heading out?</h2><div class="outs" style="margin-top:12px">' +
+  put(el, '<div class="field' + altOf(day) + '"><div class="wrap"><div class="top"><b>' + day.name.slice(0, 3) + ' ' + E.clock(n.min) + '</b><span>' + esc(wxText(day)) + '</span>' + ticketBtn + '</div><div class="plate"><h1 style="margin-top:14px;font-size:38px">' + esc(titleOf(day)) + '</h1><p class="sub">' + (first ? 'First up: ' + esc(first.s.n) + (hasTrip(first.leg) ? ', ' + legAway(first.leg) : '') + '.' : 'Nothing is planned yet.') + '</p></div></div></div><div class="wrap"><div class="blk"><h2>When are you heading out?</h2><div class="outs" style="margin-top:12px">' +
     opts.map(x => '<button type="button" data-a="out" data-v="' + x.t + '" class="' + (x.ok ? '' : 'no') + '"><b>' + (x.t - n.min < 5 ? 'Now' : E.clock(x.t)) + '</b><span>' + esc(x.txt) + '</span>' + ic('chevron-right') + '</button>').join('') + '</div></div><div class="blk">' + btn('tab', 'Look at the whole day', 'data-t="plan"', 'soft') + '</div></div>');
   el.scrollTop = top;
 }
@@ -256,7 +290,7 @@ function renderOff(el, n) {
   const d = daysUntil(n.date, first.date), r = E.run(first, TRIP), open = TRIP.todo.filter(t => !S.todo[t[0]]).length, fly = first.stops.find(s => s.fix);
   put(el, '<div class="field"><div class="wrap"><div class="top"><b>' + esc(TRIP.title) + '</b>' + ticketBtn + '</div><div class="plate"><div class="num">' + d + '<small>' + (d === 1 ? 'day' : 'days') + '</small></div><h1>until you fly</h1><p class="sub">' + esc(longDate(first)) + '. Leave home at ' + E.clock(first.go) + (fly ? ' for the ' + E.clock(fly.t) + ' flight.' : '.') + '</p><div class="rowb">' + btn('tab', 'Open the plan', 'data-t="plan"') + btn('rehearse', 'Practice a day', '', 'line') + '</div></div></div></div><div class="wrap">' +
     installHint() +
-    '<div class="blk"><h2>Your five days</h2>' + S.days.map(x => { const q = E.run(x, TRIP); return '<button class="pick" type="button" data-a="openday" data-d="' + x.id + '"><span><b>' + x.name + ': ' + esc(x.title) + '</b><small>' + plural(realStops(x).length, 'stop') + ', out at ' + E.clock(x.go) + ', ' + (x.stay.id === 'home' ? 'home ' : 'back ') + E.clock(q.back.t) + (wxText(x) ? '. ' + esc(wxText(x)) : '') + '</small><small style="margin-top:5px">' + dayBuls(q) + '</small>' + (q.issues.length ? '<small class="v no">' + esc(E.issueText(q.issues[0], x)) + '</small>' : '') + '</span>' + ic('chevron-right') + '</button>'; }).join('') + '</div>' +
+    '<div class="blk"><h2>Your five days</h2>' + S.days.map(x => { const q = E.run(x, TRIP); return '<button class="pick" type="button" data-a="openday" data-d="' + x.id + '"><span><b>' + x.name + ': ' + esc(titleOf(x)) + '</b><small>' + (realStops(x).length ? plural(realStops(x).length, 'stop') : x.stops.length ? 'Only your bookings' : 'Nothing planned yet') + (x.stops.length ? ', out at ' + E.clock(x.go) + ', ' + (x.stay.id === 'home' ? 'home ' : 'back ') + E.clock(q.back.t) : '') + (wxText(x) ? '. ' + esc(wxText(x)) : '') + '</small><small style="margin-top:5px">' + dayBuls(q) + '</small>' + (q.issues.length ? '<small class="v no">' + esc(E.issueText(q.issues[0], x)) + '</small>' : '') + '</span>' + ic('chevron-right') + '</button>'; }).join('') + '</div>' +
     '<div class="blk"><h2>' + (open ? open + ' things to settle before you go' : 'All set before you go') + '</h2><div style="margin-top:12px">' + todoHTML() + '</div></div></div>'); el.scrollTop = top;
 }
 const standalone = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches, iOS = /iPhone|iPad/.test(navigator.userAgent);
@@ -292,8 +326,8 @@ function renderPlan() {
   const el = $('#v-plan'), n = now(); if (!planDay || !dayById(planDay)) planDay = (dayOf(n.date) || S.days[0]).id;
   const day = dayById(planDay), o = live(day), r = E.run(day, TRIP, o || {}), p = o ? progFor(day.date) : null, top = el.scrollTop, c = TRIP.wx[day.city], sun = E.sun(day.date, c);
   const doneRows = o ? day.stops.filter(s => o.done.has(s.id)).map(s => { const g = p.log[s.id] || []; return { s, id: s.id, start: g[0] || s.t || day.go, end: g[1] || g[0] || 0 }; }) : [];
-  const sum = [plural(realStops(day).length, 'stop'), r.walk.toFixed(1) + ' miles on foot', r.open >= 30 ? E.span(r.open) + ' open' : '', wxText(day)].filter(Boolean).join(', ');
-  const sugs = TRIP.suggest.filter(s => (s.day === day.id || s.also === day.id) && !S.off[s.id] && sugOK(s)), twin = S.days.find(d => d.id !== day.id && d.wx && day.wx), w = wxOf(day), w2 = twin && wxOf(twin), wet = twin && w && w2 && w.p >= 50 && w2.p <= w.p - 20 && !(o && p.out);
+  const some = realStops(day).length, sum = [some ? plural(some, 'stop') : day.stops.length ? 'Only your bookings' : 'Nothing planned yet', some ? r.walk.toFixed(1) + ' miles on foot' : '', r.open >= 30 ? E.span(r.open) + ' open' : '', wxText(day)].filter(Boolean).join(', ');
+  const sugs = own() ? [] : TRIP.suggest.filter(s => (s.day === day.id || s.also === day.id) && !S.off[s.id] && sugOK(s)), twin = S.days.find(d => d.id !== day.id && d.wx && day.wx), w = wxOf(day), w2 = twin && wxOf(twin), wet = twin && w && w2 && w.p >= 50 && w2.p <= w.p - 20 && !(o && p.out) && (!own() || free(day).some(s => s.light));
   const movedN = Object.keys(moved[day.id] || {}).filter(k => k !== '_back').length;
   let li = '', sunset = false; const started = !!(o && (o.at || o.enroute || o.done.size)), dayBegan = doneRows.length ? doneRows[0].start : r.rows.length && r.rows[0].here ? r.rows[0].arr : r.t0;
   if (!started) li += '<li class="edge top">' + tHTML(o ? Math.max(day.go, o.now) : day.go) + '<span class="dot"></span><button class="b" type="button" data-a="times" data-d="' + day.id + '"><b>Head out</b> from ' + esc(day.start.n) + '</button><button class="ed" type="button" data-a="times" data-d="' + day.id + '" aria-label="Change when you head out">' + ic('pencil') + '</button></li>';
@@ -306,17 +340,21 @@ function renderPlan() {
     if (!x.here) li += legRow(day, x.leg, { to: x.id, i: open ? null : ins, by: open ? x.leave : 0, at: x.leave, label: x.s.n, next: !!o && k === (r.rows[0].here ? 1 : 0) });
     li += stopRow(day, x, '', r.issues, o); prev = x.s;
   });
-  if (r.back) {
+  if (r.back && day.stops.length) {
     li += legRow(day, r.back.leg, { to: '_back', i: day.stay.id === 'home' ? null : day.stops.length, at: r.back.dep, label: day.stay.n });
     li += '<li class="edge end">' + tHTML(r.back.t) + '<span class="dot"></span><button class="b" type="button" data-a="times" data-d="' + day.id + '"><b>' + (day.stay.id === 'home' ? 'Home' : 'Back at ' + esc(day.stay.n)) + '</b></button><span></span></li>';
   }
-  put(el, '<div class="sign' + altOf(day) + ' stick"><div class="wrap">' + dayPicker(day.id, 'day') + '</div></div><div class="sign' + altOf(day) + '" style="padding-top:0"><div class="wrap"><div class="plate"><h1>' + esc(day.title) + '</h1><div class="bl">' + dayBuls(r) + '</div><p>' + esc(sum) + '</p></div></div></div><div class="wrap">' + fixCard(day, o) +
+  put(el, '<div class="sign' + altOf(day) + ' stick"><div class="wrap">' + dayPicker(day.id, 'day') + '</div></div><div class="sign' + altOf(day) + '" style="padding-top:0"><div class="wrap"><div class="plate"><h1>' + esc(titleOf(day)) + '</h1><div class="bl">' + dayBuls(r) + '</div><p>' + esc(sum) + '</p></div></div></div><div class="wrap">' + whichBar() + listCard() + fixCard(day, o) +
     (S.newer[day.id] ? '<div class="sug"><h3>There is an updated plan for ' + day.name + '</h3><p>You changed this day yourself, so I left it alone.</p><div class="rowb">' + btn('newer', 'Use the update', 'data-d="' + day.id + '"', 'small') + btn('nonewer', 'Keep ours', 'data-d="' + day.id + '"', 'small soft') + '</div></div>' : '') +
-    (wet ? '<div class="sug"><h3>' + day.name + ' looks wet</h3><p>' + w.p + '% chance, against ' + w2.p + '% on ' + twin.name + '. Both days are mostly outdoors.</p>' + btn('swap', 'Swap the two days', 'data-d="' + day.id + '" data-e="' + twin.id + '"', 'small') + '</div>' : '') + sugs.slice(0, 1).map(s => sugCard(s, day)).join('') +
+    (wet ? '<div class="sug"><h3>' + day.name + ' looks wet</h3><p>' + w.p + '% chance, against ' + w2.p + '% on ' + twin.name + '. ' + (own() ? 'Some of this day is outdoors.' : 'Both days are mostly outdoors.') + '</p>' + btn('swap', 'Swap the two days', 'data-d="' + day.id + '" data-e="' + twin.id + '"', 'small') + '</div>' : '') + sugs.slice(0, 1).map(s => sugCard(s, day)).join('') +
     (movedN && Date.now() - movedAt < 90000 ? '<p class="mute" style="margin-top:14px">' + plural(movedN, 'stop') + ' moved. The old times are marked. <button class="link" type="button" data-a="undo">Undo</button></p>' : '') +
-    '<ol class="tl">' + li + '</ol>' + (r.back && day.by != null && day.by - r.back.t >= 30 ? '<button class="tail" type="button" data-a="addat" data-d="' + day.id + '" data-i="' + day.stops.length + '"><span>' + E.span(day.by - r.back.t) + ' open<small>until ' + E.clock(day.by).replace(':00', '') + '</small></span><em>' + ic('plus') + 'add something</em></button>' : '') + '<div class="pfoot">' + btn('add', ic('plus') + 'Add a stop', 'data-d="' + day.id + '"') + '<div class="rowb" style="margin-top:10px">' + (twin ? btn('swap', 'Swap with ' + twin.name, 'data-d="' + day.id + '" data-e="' + twin.id + '"', 'small soft') : '') + btn('copy', 'Copy as text', 'data-d="' + day.id + '"', 'small soft') + btn('reset', 'Start this day over', 'data-d="' + day.id + '"', 'small soft') + (undo.length ? btn('undo', ic('undo-2') + 'Undo', '', 'small soft') : '') + '</div></div></div>');
+    '<ol class="tl">' + li + '</ol>' + (r.back && day.by != null && day.by - r.back.t >= 30 ? '<button class="tail" type="button" data-a="addat" data-d="' + day.id + '" data-i="' + day.stops.length + '"><span>' + E.span(day.by - r.back.t) + ' open<small>until ' + E.clock(day.by).replace(':00', '') + '</small></span><em>' + ic('plus') + 'add something</em></button>' : '') + '<div class="pfoot">' + btn('add', ic('plus') + 'Add a stop', 'data-d="' + day.id + '"') + '<div class="rowb" style="margin-top:10px">' + (twin ? btn('swap', 'Swap with ' + twin.name, 'data-d="' + day.id + '" data-e="' + twin.id + '"', 'small soft') : '') + btn('copy', 'Copy as text', 'data-d="' + day.id + '"', 'small soft') + btn('reset', own() ? 'Clear this day' : 'Start this day over', 'data-d="' + day.id + '"', 'small soft') + (undo.length ? btn('undo', ic('undo-2') + 'Undo', '', 'small soft') : '') + '</div></div></div>');
   el.scrollTop = top;
 }
+
+/* which of the two plans is on show */
+const whichBar = () => '<div class="which" role="group" aria-label="Which plan">' + [['mine', 'Suggested plan'], ['own', own() || S.alt ? 'Our own plan' : 'Blank plan']].map(x => '<button type="button" data-a="which" data-v="' + x[0] + '" aria-pressed="' + (S.which === x[0]) + '">' + x[1] + '</button>').join('') + '</div>';
+const listCard = () => { if (!own()) return ''; const w = waiting().length, on = S.days.some(d => !begun(d) && free(d).length); return w ? '<div class="sug"><h3>' + (w === 1 ? 'One place on your list is not on a day yet' : w + ' places on your list are not on a day yet') + '</h3><div class="rowb" style="margin-top:12px">' + (on ? btn('planfill', w === 1 ? 'Fit it in' : 'Fit them in', '', 'small') : btn('planall', 'Plan our days', '', 'small')) + btn('tab', 'Open the list', 'data-t="ideas"', 'small soft') + '</div></div>' : on ? '' : '<div class="sug"><h3>Only your bookings are here</h3><p>Put everything you want on the list and I will sort it into days. You can also add stops here yourself.</p>' + btn('tab', 'Open the list', 'data-t="ideas"', 'small') + '</div>'; };
 
 /* suggestions that come with the plan */
 const sugOK = s => { const n = now(), d0 = dayById(s.day), began = d => { const q = live(d); return d.date < n.date || q && (q.at || q.enroute || q.done.size); }; if (began(d0)) return false; if (s.type === 'trains') { const d = dayWith(s.stop), o = TRIP.days.find(x => x.id === s.day).stops.find(x => x.id === s.stop), t = d && d.stops.find(x => x.id === s.stop); return !!t && t.t === o.t; } const d = dayWith(s.act.stop); if (!d || d.id !== s.day) return false; if (s.act.type !== 'move') return true; const to = dayById(s.act.to), b = to.date < n.date ? null : E.bestInsert(to, TRIP, d.stops.find(x => x.id === s.act.stop), live(to) || {}); return !!b && !b.issues.length; };
@@ -361,13 +399,17 @@ function stopSheet(id) {
     '<div class="rowb" style="margin-top:14px">' + btn('replace', ic('map-pin') + 'Change the place', D, 'small soft') + '</div>' +
     (s.fix ? '' : '<div class="two">' + field('Opens ' + day.name, timeIn('ho', id, h ? h[0] : null, 'Opens')) + field('Closes', timeIn('hc', id, h ? h[1] : null, 'Closes')) + '</div>') +
     '<div style="margin-top:12px">' + chipset([1], s.cash ? 1 : 0, 'cash', () => 'Cash only', D) + '</div>' +
-    field('Notes', '<textarea data-c="note" ' + D + '>' + esc(s.note || '') + '</textarea>') + '</details></div>', s.n, 'stop' + id);
+    field('Notes', '<textarea data-c="note" ' + D + '>' + esc(s.note || '') + '</textarea>') + '</details></div>', s.n, 'stop' + id, () => stopSheet(id));
+}
+function replaceSheet(id) {
+  const d = dayWith(id); if (!d) return; add = { d: d.id, i: d.stops.findIndex(s => s.id === id), swap: id };
+  sheet('<form id="find"><div class="field2"><input id="q" type="search" placeholder="Name, address or map link" autocomplete="off" enterkeyhint="search" aria-label="Look up a place"><button class="btn small" type="submit">Find</button></div></form><div id="found"></div><div class="rowb" style="margin-top:10px">' + btn('swappin', ic('map-pin') + 'Pin on the map', 'data-id="' + esc(id) + '"', 'small soft') + '</div>', 'Where is ' + stopById(id).n + '?', 'replace' + id, () => replaceSheet(id));
 }
 function timesSheet(dayId) {
   const d = dayById(dayId), D = 'data-id="' + d.id + '"', o = live(d);
   sheet('<div class="sec" style="border:0;margin:0;padding-top:4px"><h3>Head out from ' + esc(d.start.n) + '</h3>' + timeIn('go', d.id, d.go, 'Head out at') + '<div style="margin-top:10px">' + chipset([540, 570, 600, 630, 660], d.go, 'setgo', E.clock, D) + '</div></div>' +
     (d.stay.id === 'home' ? '' : '<div class="sec"><h3>Back at ' + esc(d.stay.n) + ' by</h3>' + timeIn('by', d.id, d.by, 'Back by') + '<div style="margin-top:10px">' + chipset([1260, 1320, 1380, 1440, -1], d.by == null ? -1 : d.by, 'setby', v => v === -1 ? 'No limit' : v === 1440 ? 'Midnight' : E.clock(v), D) + '</div></div>') +
-    '<div class="sec"><h3>Call this day</h3><input type="text" data-c="dtitle" ' + D + ' value="' + esc(d.title) + '" autocomplete="off" aria-label="Name for the day"></div>', d.name + '\'s hours', 'times' + d.id);
+    '<div class="sec"><h3>Call this day</h3><input type="text" data-c="dtitle" ' + D + ' value="' + esc(titleOf(d)) + '" autocomplete="off" aria-label="Name for the day"></div>', d.name + '\'s hours', 'times' + d.id, () => timesSheet(dayId));
 }
 
 /* ---------- how to get there ---------- */
@@ -388,7 +430,7 @@ function legSheet(dayId, id) {
   sheet((c.dep ? '<p class="when">Leave ' + E.clock(c.dep) + ', there ' + E.clock(c.arr) + '</p>' : '') + '<p class="facts">From ' + esc(c.prev.n || 'where you are') + '</p><div class="segs" style="margin-top:12px">' + segRows(c.leg, true) + '</div>' + noticeHTML(bad, 4) + (around ? '<div style="margin-top:10px">' + btn('avoid', 'Take the ' + X.and([...new Set(around.x.segs.filter(s => s.r).map(s => s.r))], 'then the') + ' instead, ' + E.span(around.x.m), D + ' data-v="' + around.av.join() + '"', 'small') + '</div>' : '') +
     (c.leg.segs.some(s => s.r && s.sid && s.sid[0] !== 'P') ? '<p class="mute" style="margin-top:10px">Tap a phone or card at the gate, once for each of you.</p>' : '') +
     '<div class="rowb" style="margin-top:14px">' + btn('goleg', ic('navigation') + 'Start directions', D) + mapsLinks(c, !c.next) + '</div>' +
-    '<div class="sec"><h3>Go another way</h3>' + (list || '<p class="mute">This one has no other way worked out.</p>') + '<label class="f" for="ownm">Or use our own time</label><div class="field2"><input id="ownm" type="number" inputmode="numeric" min="1" max="600" placeholder="Minutes" value="' + (v && v.how === 'own' ? v.m : '') + '">' + btn('ownset', 'Use it', D, 'small') + '</div></div>', c.back ? 'Back to ' + c.to.n : 'To ' + c.to.n, 'leg' + id);
+    '<div class="sec"><h3>Go another way</h3>' + (list || '<p class="mute">This one has no other way worked out.</p>') + '<label class="f" for="ownm">Or use our own time</label><div class="field2"><input id="ownm" type="number" inputmode="numeric" min="1" max="600" placeholder="Minutes" value="' + (v && v.how === 'own' ? v.m : '') + '">' + btn('ownset', 'Use it', D, 'small') + '</div></div>', c.back ? 'Back to ' + c.to.n : 'To ' + c.to.n, 'leg' + id, () => legSheet(dayId, id));
 }
 function avoid(dayId, id, av) { const c = legCtx(dayId, id); if (!c) return; const via = { from: c.prev.id, how: 'train', av }; mutate('Taking another train', () => { if (c.back) dayById(c.day.id).backVia = via; else withStop(id, s => { s.via = via; }); }); legSheet(dayId, id); }
 function setWay(dayId, id, how, m) {
@@ -400,7 +442,7 @@ function setWay(dayId, id, how, m) {
 /* ---------- finding places ---------- */
 let add = { d: null, i: null }, cand = [], found = [], pinning = false, draft = null, lastAsk = 0;
 const kindOf = (c, t) => c === 'amenity' ? (/restaurant|cafe|fast_food|bar|pub|ice_cream|food_court|biergarten/.test(t) ? 'food' : /marketplace/.test(t) ? 'shop' : 'see') : c === 'shop' ? (/bakery|deli|pastry|confectionery|chocolate|coffee|cheese/.test(t) ? 'food' : 'shop') : 'see';
-const lengthOf = (k, t) => /museum|gallery|zoo|aquarium|theatre/.test(t) ? 120 : /fast_food|bakery|cafe|ice_cream|pastry|coffee|confectionery|chocolate/.test(t) ? 25 : /bar|pub/.test(t) ? 60 : k === 'food' ? 60 : k === 'shop' ? 40 : /park|garden/.test(t) ? 45 : 30;
+const lengthOf = (k, t) => /museum|gallery|zoo|aquarium|theatre|cinema/.test(t) ? 120 : /nightclub|music_venue|arts_centre|comedy/.test(t) ? 90 : /fast_food|bakery|cafe|ice_cream|pastry|coffee|confectionery|chocolate/.test(t) ? 25 : /bar|pub/.test(t) ? 60 : k === 'food' ? 60 : k === 'shop' ? 40 : /park|garden/.test(t) ? 45 : 30;
 /* Opening hours as OpenStreetMap writes them. Gives up on anything seasonal and says nothing in that case. */
 function parseHours(str) {
   if (!str) return; const D = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'], out = {}; let any = false;
@@ -415,11 +457,14 @@ function parseHours(str) {
   }
   if (!any) return; for (let i = 0; i < 7; i++) if (!(i in out)) out[i] = null; return out;
 }
+const usualOf = (c, t) => /museum|gallery|zoo|aquarium/.test(t) ? [600, 1020] : /theatre|cinema|nightclub|music_venue|comedy/.test(t) ? [1080, 1440] : /library|monument|memorial/.test(t) ? [540, 1080] : null; // only used when no hours are listed
+const early = (n, t) => /\b(bagels?|breakfast|brunch|pancakes?|coffee|cafe|espresso|donuts?|doughnuts?)\b/i.test(n) || /^(cafe|bakery|coffee)$/.test(t);
 const outside = (c, t) => c === 'historic' || c === 'natural' || /park|garden|viewpoint|artwork|attraction|picnic|nature/.test(t);
 function toPlace(x) {
   const a = x.address || {}, street = [a.house_number, a.road].filter(Boolean).join(' '), area = [a.neighbourhood, a.suburb, a.borough, a.city].find(z => z && !/Community Board/i.test(z)) || '', k = kindOf(x.category, x.type), hours = parseHours((x.extratags || {}).opening_hours);
-  return { n: x.name || street || 'Unnamed place', a: [street, area].filter(Boolean).join(', '), ll: [+x.lat, +x.lon], k, dur: lengthOf(k, x.type), min: Math.max(10, Math.round(lengthOf(k, x.type) / 2 / 5) * 5), keep: 1, t: null, ...(outside(x.category, x.type) ? { light: 1 } : {}), ...(hours ? { hours, hn: 'Hours are from OpenStreetMap, so double-check them.' } : {}) };
+  return { n: x.name || street || 'Unnamed place', a: [street, area].filter(Boolean).join(', '), ll: [+x.lat, +x.lon], k, dur: lengthOf(k, x.type), min: Math.max(10, Math.round(lengthOf(k, x.type) / 2 / 5) * 5), keep: 1, t: null, ...(outside(x.category, x.type) ? { light: 1 } : {}), ...(/^(bar|pub|biergarten)$/.test(x.type) ? { bar: 1 } : {}), ...(k === 'food' && early(x.name || '', x.type) ? { am: 1 } : {}), ...(!hours && usualOf(x.category, x.type) ? { u: usualOf(x.category, x.type) } : {}), ...(hours ? { hours, hn: 'Hours are from OpenStreetMap, so double-check them.' } : {}) };
 }
+const facts = f => ({ ll: f.ll, k: f.k, dur: f.dur, min: f.min, light: f.light, hours: f.hours, hn: f.hn, u: f.u, bar: f.bar, am: f.am }); // what the list keeps from a search result
 const inZone = (ll, city) => { const b = TRIP.geo.box[city]; return ll[1] > b[0] && ll[1] < b[2] && ll[0] < b[1] && ll[0] > b[3]; };
 async function nomi(q, city) { // the public server asks for no more than one question a second
   const gap = Math.max(0, lastAsk + 1100 - Date.now()); lastAsk = Date.now() + gap; if (gap) await sleep(gap);
@@ -448,33 +493,39 @@ function verdict(day, s, i) {
   if (!b || i != null && b.issues.some(x => x.type === 'far')) return { no: 1, t: 'Too far from this day.' }; const at = E.clock(b.start);
   const own = b.issues.find(x => x.id === s.id && (x.type === 'dayoff' || x.type === 'closed')); if (own) return own.type === 'dayoff' ? { b, no: 1, shut: 1, t: 'closed on ' + day.name + 's' } : { b, no: 1, shut: 1, t: 'it closes at ' + E.clock(E.hours(s, day.dow)[1]) + ', before you could get there' };
   if (b.bad > 0) { const f = E.solve(b.day, TRIP, { ...o, pin: s.id }, [])[0]; return { b, no: 1, t: at + (f && f.clean ? ', if you ' + lower(f.label) : ', but the day no longer fits') }; }
-  return { b, t: at + (b.row.dark ? ', after dark' : b.slip > 20 ? ', pushes the rest back' : b.extra > 25 ? ', ' + E.span(b.extra) + ' more getting around' : ', nothing else has to change') };
+  return { b, t: at + (b.row.dark ? ', after dark' : b.pushed ? ', pushes the rest back' : b.extra > 25 ? ', ' + E.span(b.extra) + ' more getting around' : ', nothing else has to change') };
 }
 const placed = () => new Set(S.days.flatMap(d => d.stops.map(s => s.id)));
-const pool = () => { const u = placed(), seen = new Set(); return [...S.ideas, ...S.cut, ...TRIP.ideas].filter(s => s.ll && !u.has(s.id) && !seen.has(s.id) && seen.add(s.id)); };
+const untimed = s => { const { via, t, tm, lv, auto, no, ...x } = clone(s); return { ...x, t: null, ...(lv != null ? { dur: Math.max(s.min, 75) } : {}), ...((TRIP.bars || []).includes(s.id) ? { bar: 1 } : {}) }; };
+let givenAll = null; const given = () => givenAll || (givenAll = TRIP.days.flatMap(d => realStops(d).map(untimed))), extras = () => own() ? [...given(), ...TRIP.ideas] : TRIP.ideas; // your own plan can borrow from the suggested one
+const pool = () => { const u = placed(), seen = new Set(); return [...S.ideas, ...S.cut, ...extras()].filter(s => s.ll && !u.has(s.id) && !seen.has(s.id) && seen.add(s.id)); };
 function addSheet(dayId, i) {
-  add = { d: dayId, i: i == null ? null : +i }; const day = dayById(dayId), nxt = add.i != null && day.stops[add.i], prev = add.i ? day.stops[add.i - 1] : day.start, near = add.i != null && prev ? E.city(prev.out || prev.ll) : day.city;
+  const kept = stepping && add.d === dayId ? { q: add.q, hits: add.hits } : {}; add = { d: dayId, i: i == null ? null : +i, ...kept }; const day = dayById(dayId), nxt = add.i != null && day.stops[add.i], prev = add.i ? day.stops[add.i - 1] : day.start, near = add.i != null && prev ? E.city(prev.out || prev.ll) : day.city;
   cand = pool().filter(s => E.city(s.ll) === near).map(s => ({ s, v: verdict(day, s, add.i) })).sort((a, b) => (a.v.no || 0) - (b.v.no || 0) || (a.v.b ? a.v.b.extra + a.v.b.slip * .5 : 1e9) - (b.v.b ? b.v.b.extra + b.v.b.slip * .5 : 1e9));
   sheet('<form id="find"><div class="field2"><input id="q" type="search" placeholder="Name, address or map link" autocomplete="off" enterkeyhint="search" aria-label="Look up a place"><button class="btn small" type="submit">Find</button></div></form><div id="found"></div><div class="rowb" style="margin-top:10px">' + btn('addhere', ic('locate-fixed') + 'Where we are', '', 'small soft') + btn('addpin', ic('map-pin') + 'Pin on the map', '', 'small soft') + btn('addtime', ic('clock') + 'Just free time', '', 'small soft') + '</div>' +
     '<div class="sec"><h3>' + (cand.length ? 'Ideas for here' : 'No ideas left for here') + '</h3>' + (cand.length ? cand.map((c, k) => '<button class="pick" type="button" data-a="pick" data-i="' + k + '"><span><b>' + esc(c.s.n) + '</b><small>' + esc(c.s.note || c.s.a || '') + '</small><small class="v ' + (c.v.no ? 'no' : '') + '">' + esc(cap(c.v.t)) + '</small></span><span class="plus">' + ic('plus') + '</span></button>').join('') : '<p class="mute">Look a place up above, or add to your list in Ideas.</p>') + '</div>',
-    add.i == null ? 'Add to ' + day.name : nxt ? 'Add before ' + nxt.n : 'Add after ' + (prev ? prev.n : 'that'), 'add');
+    add.i == null ? 'Add to ' + day.name : nxt ? 'Add before ' + nxt.n : 'Add after ' + (prev ? prev.n : 'that'), 'add', () => addSheet(dayId, i));
+  if (add.hits) { $('#q').value = add.q; found = add.hits; drawFound(); }
 }
 function insertStop(s, v) {
   const day = dayById(add.d), b = (v && v.b) || verdict(day, s, add.i).b; if (!b) return toast('That is not near anything on ' + day.name + '.');
-  closeSheet(); planDay = day.id; mutate(s.n + ' is in at ' + E.clock(b.start), () => { setDay(b.day); S.cut = S.cut.filter(c => c.id !== s.id); });
+  closeSheet(); planDay = day.id; mutate(s.n + ' is in at ' + E.clock(b.start), () => { setDay(b.day); S.cut = S.cut.filter(c => c.id !== s.id); const i = S.ideas.find(c => c.id === s.id); if (i) delete i.no; });
 }
 const newId = p => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
 async function findPlace(q) {
   const out = $('#found'), day = dayById(add.d); out.innerHTML = '<p class="mute" style="margin-top:12px">Looking…</p>'; const prev = add.i ? day.stops[add.i - 1] : null, city = prev ? E.city(prev.out || prev.ll) : day.city, cities = add.idea ? Object.keys(TRIP.geo.box) : [TRIP.geo.box[city] ? city : day.city];
   try { found = await search(q, cities); } catch (e) { found = []; if (out.isConnected) out.innerHTML = '<p style="margin-top:12px">' + esc(e.message) + '</p>'; return; }
-  if (!out.isConnected) return;
-  out.innerHTML = found.length ? found.map((f, k) => '<button class="pick" type="button" data-a="hit" data-i="' + k + '"><span><b>' + esc(f.n) + '</b><small>' + esc(f.a) + '</small>' + (f.hours && !add.swap && !add.idea ? '<small>' + esc(hoursText(f, day)) + '</small>' : '') + '</span><span class="plus">' + ic('chevron-right') + '</span></button>').join('') : '<p style="margin-top:12px">Nothing by that name in ' + esc(TRIP.geo.names[cities[0]]) + '. Try the street address, or pin it on the map.</p>';
+  if (!out.isConnected) return; add.q = q; add.hits = found; add.where = cities[0]; drawFound();
+}
+function drawFound() {
+  const out = $('#found'), day = dayById(add.d); if (!out) return;
+  out.innerHTML = found.length ? found.map((f, k) => '<button class="pick" type="button" data-a="hit" data-i="' + k + '"><span><b>' + esc(f.n) + '</b><small>' + esc(f.a) + '</small>' + (f.hours && !add.swap && !add.idea ? '<small>' + esc(hoursText(f, day)) + '</small>' : '') + '</span><span class="plus">' + ic('chevron-right') + '</span></button>').join('') : '<p style="margin-top:12px">Nothing by that name in ' + esc(TRIP.geo.names[add.where || day.city]) + '. Try the street address, or pin it on the map.</p>';
 }
 function draftSheet(p) { draft = { id: newId('n'), n: '', k: 'see', t: null, dur: 45, min: 10, keep: 1, ...p }; drawDraft(); }
 function drawDraft() {
   const day = dayById(add.d), v = verdict(day, draft, add.i); draft.v = v;
   sheet((draft.a ? '<p class="facts">' + esc(draft.a) + (hoursText(draft, day) ? '<br>' + esc(hoursText(draft, day)) : '') + '</p>' : '') + field('Name', '<input type="text" data-c="dn" value="' + esc(draft.n) + '" autocomplete="off">') + '<label class="f">Kind</label>' + chipset(['food', 'see', 'shop', 'wander'], draft.k, 'dk', x => kName[x]) + '<label class="f">Time there</label>' + chipset([15, 30, 45, 60, 90, 120], draft.dur, 'dd') +
-    '<p style="margin:16px 0 12px;font-weight:700">' + esc(v.shut ? cap(v.t) : v.b ? 'Starts at ' + v.t : v.t) + '.</p><div class="rowb">' + btn('dadd', 'Add it to ' + day.name) + btn('dlater', 'Save it for later', '', 'soft') + '</div>', draft.n || 'New stop', 'draft');
+    '<p style="margin:16px 0 12px;font-weight:700">' + esc(v.shut ? cap(v.t) : v.b ? 'Starts at ' + v.t : v.t) + '.</p><div class="rowb">' + btn('dadd', 'Add it to ' + day.name) + btn('dlater', 'Save it for later', '', 'soft') + '</div>', draft.n || 'New stop', 'draft', drawDraft);
 }
 
 /* ---------- IDEAS ---------- */
@@ -488,59 +539,134 @@ const fitText = f => !f ? 'Not near anything on the plan.' : f.v.shut ? 'Closed 
 const cap = t => t.charAt(0).toUpperCase() + t.slice(1);
 async function fillFits() { // worked out a few at a time so scrolling stays smooth
   if (fitBusy) return; fitBusy = true;
-  try { for (;;) { const k = planKey(); if (k !== fitKey) { fits = new Map(); fitKey = k; } const s = tab === 'ideas' && pool().find(x => !fits.has(x.id)); if (!s) break; const f = fitOf(s); fits.set(s.id, f); const el = document.querySelector('[data-fit="' + s.id + '"]'); if (el) { el.textContent = fitText(f); el.classList.toggle('no', !f || !!f.v.no); } await sleep(8); } } finally { fitBusy = false; }
+  try { for (;;) { const k = planKey(); if (k !== fitKey) { fits = new Map(); fitKey = k; } const id = tab === 'ideas' && $$('#v-ideas [data-fit]').map(x => x.dataset.fit).find(x => !fits.has(x)); if (!id) break; const s = ideaBy(id), f = s ? fitOf(s) : null; fits.set(id, f); const el = document.querySelector('[data-fit="' + id + '"]'); if (el) { el.textContent = fitText(f); el.classList.toggle('no', !f || !!f.v.no); } await sleep(8); } } finally { fitBusy = false; }
+}
+const waiting = () => { const u = placed(); return S.ideas.filter(s => s.ll && s.st !== 'look' && !s.no && !u.has(s.id)); };
+const KEEP = ['If there is time', 'Would like', 'Must do'];
+const wishText = s => [E.span(s.dur), s.keep === 2 ? 'must do' : s.keep === 0 ? 'if there is time' : '', s.tm === 'at' ? 'booked for ' + E.clock(s.t) + (s.on ? ' ' + dayById(s.on).name : '') : s.on ? 'on ' + dayById(s.on).name : ''].filter(Boolean).join(', ');
+function planBlock() { // what to do with the list
+  const w = waiting().length, look = S.ideas.filter(s => s.st === 'look').length, lost = S.ideas.filter(s => !s.ll && s.st !== 'look').length, on = S.days.filter(d => !begun(d)).reduce((n, d) => n + free(d).length, 0), box = (h, p, b, m) => '<div class="sug" style="margin-bottom:4px">' + (h ? '<h3>' + h + '</h3>' : '') + (p ? '<p>' + p + '</p>' : '') + (b ? '<div class="rowb"' + (p ? '' : ' style="margin-top:12px"') + '>' + b + '</div>' : '') + (m ? '<p class="mute">' + m + '</p>' : '') + '</div>';
+  const miss = lost ? (lost === 1 ? 'One place could not be found. Tap it below to help.' : lost + ' places could not be found. Tap them below to help.') : '';
+  if (look) return box('Finding ' + (look === 1 ? 'one more place' : look + ' more places') + '…', 'You can plan once they are all found.', '');
+  if (!own()) return w ? box(w === 1 ? 'One of yours is not on a day yet' : w + ' of yours are not on a day yet', '', btn('planfill', w === 1 ? 'Fit it in' : 'Fit them in', '', 'small') + (S.alt ? '' : btn('which', 'Use a blank plan', 'data-v="own"', 'small soft')), miss) : miss ? box('', '', '', miss) : '';
+  if (!w && !on) return miss ? box('', '', '', miss) : '';
+  if (!w) return box('Everything is on a day', '', btn('tab', 'Open the plan', 'data-t="plan"', 'small') + btn('planall', 'Plan it all again', '', 'small soft'), miss);
+  if (!on) return box(w === 1 ? 'One place to plan' : w + ' places to plan', 'I sort them by where they are, opening hours, mealtimes and daylight, and work out how to get between them.', btn('planall', 'Plan our days', '', 'big'), miss);
+  return box(w === 1 ? 'One place is not on a day yet' : w + ' places are not on a day yet', 'Fitting ' + (w === 1 ? 'it' : 'them') + ' in keeps the days you have.', btn('planfill', w === 1 ? 'Fit it in' : 'Fit them in', '', 'small') + btn('planall', 'Plan it all again', '', 'small soft'), miss);
 }
 function renderIdeas() {
-  const el = $('#v-ideas'), top = el.scrollTop, u = placed(), old = $('#ideabox'), typed = old ? old.value : '', foc = old && document.activeElement === old, k = planKey(); if (k !== fitKey) { fits = new Map(); fitKey = k; }
-  const row = s => { const f = fits.get(s.id), day = u.has(s.id) && dayWith(s.id), look = s.st === 'look', none = s.st === 'none' || !s.ll && !look;
-    return '<button class="pick" type="button" data-a="idea" data-id="' + esc(s.id) + '"><span><b>' + esc(s.n) + '</b>' + (s.note || s.a ? '<small>' + esc(s.note || s.a) + '</small>' : '') + (s.guess && !day ? '<small class="v no">My best guess. Tap if it is the wrong place.</small>' : '') + (day ? '<small class="v">On ' + day.name + '</small>' : look ? '<small class="v">Looking it up…</small>' : none ? '<small class="v no">I could not find this one. Tap to help.</small>' : '<small class="v ' + (f && f.v.no || f === null ? 'no' : '') + '" data-fit="' + esc(s.id) + '">' + (f === undefined ? 'Checking where it fits…' : esc(fitText(f))) + '</small>') + '</span><span class="plus">' + ic(day ? 'check' : 'chevron-right') + '</span></button>'; };
-  const cut = S.cut.filter(s => !u.has(s.id)), mine = TRIP.ideas.filter(s => !u.has(s.id) && !S.cut.some(c => c.id === s.id));
-  el.innerHTML = '<div class="sign"><div class="wrap"><div class="plate" style="margin-top:6px"><h1>Ideas</h1><p>Anything the two of you think of. I look each one up and find where it fits.</p></div></div></div><div class="wrap"><form id="ideaform" style="padding-top:16px"><textarea id="ideabox" rows="2" placeholder="Name a place, or paste a list, one per line" aria-label="New ideas" autocomplete="off"></textarea><button class="btn big" type="submit" style="margin-top:10px">Add to the list</button></form>' +
-    '<div class="blk"><h2>Yours</h2>' + (S.ideas.length ? '<div style="margin-top:10px">' + S.ideas.map(row).join('') + '</div>' : '<p class="mute">Nothing yet. Add places here now and drop them into a day when you are ready.</p>') + '</div>' +
+  const el = $('#v-ideas'), top = el.scrollTop, u = placed(), old = $('#ideabox'), typed = old ? old.value : '', foc = old && document.activeElement === old, k = planKey(), peek = !!($('#given') && $('#given').open), O = own(), some = !O || S.days.some(d => free(d).length); if (k !== fitKey) { fits = new Map(); fitKey = k; }
+  const row = s => { const f = fits.get(s.id), day = u.has(s.id) && dayWith(s.id), look = s.st === 'look', none = !s.ll && !look, w = O || s.keep !== 1 || s.on || s.tm === 'at' ? cap(wishText(s)) : '';
+    return '<button class="pick" type="button" data-a="idea" data-id="' + esc(s.id) + '"><span><b>' + esc(s.n) + '</b>' + (s.note || s.a ? '<small>' + esc(s.note || s.a) + '</small>' : '') + (w && !none && !look && S.ideas.includes(s) ? '<small>' + esc(w) + '</small>' : '') + (s.guess && !day ? '<small class="v no">My best guess. Tap if it is the wrong place.</small>' : '') + (day ? '<small class="v">On ' + day.name + '</small>' : look ? '<small class="v">Looking it up…</small>' : none ? '<small class="v no">I could not find this one. Tap to help.</small>' : s.no ? '<small class="v no">You took this off the plan</small>' : some ? '<small class="v ' + (f && f.v.no || f === null ? 'no' : '') + '" data-fit="' + esc(s.id) + '">' + (f === undefined ? 'Checking where it fits…' : esc(fitText(f))) + '</small>' : '') + '</span><span class="plus">' + ic(day ? 'check' : 'chevron-right') + '</span></button>'; };
+  const has = id => S.ideas.some(s => s.id === id) || S.cut.some(s => s.id === id), cut = S.cut.filter(s => !u.has(s.id)), more = extras().filter(s => !u.has(s.id) && !has(s.id));
+  const give = s => '<button class="pick" type="button" data-a="take" data-id="' + esc(s.id) + '"><span><b>' + esc(s.n) + '</b>' + (s.note || s.a ? '<small>' + esc(s.note || s.a) + '</small>' : '') + '<small>' + E.span(s.dur) + '</small></span><span class="plus">' + ic('plus') + '</span></button>';
+  el.innerHTML = '<div class="sign"><div class="wrap"><div class="plate" style="margin-top:6px"><h1>Ideas</h1><p>' + (O ? 'Put everything you two want here. I sort it into days.' : 'Anything the two of you think of. I look each one up and find where it fits.') + '</p></div></div></div><div class="wrap"><form id="ideaform" style="padding-top:16px"><textarea id="ideabox" rows="2" placeholder="Name a place, or paste a list, one per line" aria-label="New ideas" autocomplete="off"></textarea><button class="btn big" type="submit" style="margin-top:10px">Add to the list</button><p class="mute" style="margin-top:9px;font-size:15px">You can put details after a comma, like 2 hours, must do, or Wed 8pm.</p></form>' + planBlock() +
+    '<div class="blk"><h2>Yours</h2>' + (S.ideas.length ? '<div style="margin-top:10px">' + S.ideas.map(row).join('') + '</div>' : '<p class="mute">' + (O ? 'Nothing yet. Type places above, or pick from the suggested plan below.' : 'Nothing yet. Add places here now and drop them into a day when you are ready.') + '</p>') + '</div>' +
     (cut.length ? '<div class="blk"><h2>Taken off the plan</h2><div style="margin-top:10px">' + cut.map(row).join('') + '</div></div>' : '') +
-    (mine.length ? '<div class="blk"><h2>From me</h2><div style="margin-top:10px">' + mine.map(row).join('') + '</div></div>' : '') + '</div>';
+    (more.length ? O ? '<div class="blk"><details id="given"' + (peek ? ' open' : '') + '><summary>Pick from the suggested plan (' + more.length + ')' + ic('chevron-down') + '</summary>' + more.map(give).join('') + '</details></div>' : '<div class="blk"><h2>From me</h2><div style="margin-top:10px">' + more.map(row).join('') + '</div></div>' : '') +
+    (O ? '' : '<div class="blk"><h2>Rather start from scratch?</h2><p class="mute">' + (S.alt ? 'Your own plan is saved. Switch to it whenever you like.' : 'A blank plan keeps your flights, hotels and train. You list what you want and I sort it into days.') + '</p>' + btn('which', S.alt ? 'Open our own plan' : 'Start with a blank plan', 'data-v="own" style="margin-top:12px"', 'small soft') + '</div>') + '</div>';
   const box = $('#ideabox'); box.value = typed; if (foc) box.focus(); el.scrollTop = top; fillFits();
 }
 const plain = t => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f'’.]/g, ''), SMALL = /^(the|and|for|street|avenue|ave|in|of|on|at|st)$/;
 const sureOf = (q, p) => { const hay = plain(p.n + ' ' + p.a); return plain(q).split(/[^a-z0-9]+/).filter(w => w.length > 2 && !SMALL.test(w) && !new RegExp(Object.values(TRIP.geo.words).join('|'), 'i').test(w)).every(w => hay.includes(w) || hay.includes(w.replace(/s$/, ''))); };
+const tidy = n => /[A-Z]/.test(n) ? n : n.replace(/(^|\s)([a-z])/g, (m, a, c) => a + c.toUpperCase()); // typed in a hurry
+const nameFor = (s, f) => f.n && (s.n.length < 3 || !/[A-Z]/.test(s.n) && sureOf(s.q, f) && f.n.length < 36) ? f.n : tidy(s.n);
 const cleanLine = l => l.replace(/^\s*(?:[-*•–]|\d{1,2}[.)])\s*/, '').trim();
+const bareName = t => plain(t).replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').replace(/\b(the|a|of|at|and|in)\b/g, ' ').replace(new RegExp('\\b(' + Object.values(TRIP.geo.words).join('|') + ')\\b', 'g'), ' ').replace(/\s+/g, ' ').trim();
+const stem = t => bareName(t).replace(/ (shops?|stores?|bookstore|books|market|tree|lights|cafe|restaurant|bar|station|terminal|hall)$/, '');
+const known = q => { const b = stem(q); return b.length < 3 ? null : [...given(), ...TRIP.ideas].find(s => stem(s.n) === b) || null; }; // something the suggested plan already knows well
+/* A detail after a comma: "2 hours", "must do", "Wed 8pm", "lunch". Null when it is anything else. */
+function hint(t) {
+  const o = {}; let r = ' ' + t.toLowerCase().replace(/[.!]/g, '') + ' '; const eat = (re, f) => { r = r.replace(re, (...m) => { f(m); return ' '; }); }, span = m => { o.dur = Math.max(5, Math.min(600, Math.round(m))); o.min = Math.max(5, Math.round(o.dur / 10) * 5); };
+  eat(/ (?:about |around |for )?(\d+(?:\.\d+)?) ?(?:h|hrs?|hours?)(?: (?:and )?(\d+) ?(?:m|mins?|minutes?))? /, m => span(m[1] * 60 + +(m[2] || 0))); eat(/ (?:about |around |for )?(\d+) ?(?:m|mins?|minutes?) /, m => span(+m[1])); eat(/ (?:for )?half an hour /, () => span(30)); eat(/ (?:for )?an hour /, () => span(60));
+  eat(/ (?:must(?: (?:do|see|eat|go|have))?|definitely|have to|a must) /, () => { o.keep = 2; }); eat(/ (?:maybe|optional|if (?:there is|theres|there's|we have) time) /, () => { o.keep = 0; });
+  eat(/ (?:at |booked for |booked )?(\d{1,2})(?::(\d\d))? ?([ap])m? /, m => { if (+m[1] > 12) return; o.t = (+m[1] % 12 + (m[3] === 'p' ? 12 : 0)) * 60 + +(m[2] || 0); if (o.t < 240) o.t += 1440; o.tm = 'at'; });
+  eat(/ (?:on )?(sun|mon|tue|wed|thu|fri|sat)(?:s|r|rs|nes|ur)?(?:day)? /, m => { const d = S.days.find(x => x.name.toLowerCase().startsWith(m[1])); if (d) o.on = d.id; });
+  eat(/ (?:for )?(breakfast|brunch|lunch|dinner) /, m => { o.u = { breakfast: [480, 690], brunch: [570, 780], lunch: [690, 900], dinner: [1050, 1320] }[m[1]]; o.k = 'food'; });
+  return r.trim() || !Object.keys(o).length ? null : o;
+}
+function readLine(l) {
+  const say = {}, notes = [], dash = l.split(/\s+[-–—]\s+/); let n = dash.shift().split(/\s*[,(]\s*|\)\s*/).filter(Boolean).filter((b, i) => { const h = i && hint(b); if (h) Object.assign(say, h); return !h; }).join(', ');
+  for (const d of dash) { const left = d.split(/\s*,\s*/).filter(b => { const h = hint(b); if (h) Object.assign(say, h); return !h; }).join(', '); if (left) notes.push(left); }
+  const m = n.match(/^(.{3,}?)\s+((?:(?:on\s+)?(?:sun|mon|tue|wed|thu|fri|sat)[a-z]*\s+)?(?:at\s+)?\d{1,2}(?::\d\d)?\s*[ap]m)$/i), h = m && hint(m[2]); if (h) { Object.assign(say, h); n = m[1]; }
+  return { n: n.slice(0, 80), note: notes.join('. ').slice(0, 200), say };
+}
+const STREET = /\b(st|street|ave|avenue|rd|road|blvd|pl|place|sq|square|east|west|north|south|side|village|\w*town|heights|hill)\b/i, area = x => TRIP.geo.areas && new RegExp('\\b(' + TRIP.geo.areas + ')\\b', 'i').test(x);
+const oneOrMany = l => { const b = l.split(/\s*,\s*/).filter(Boolean), city = new RegExp('^(' + Object.values(TRIP.geo.words).join('|') + ')$', 'i'); return b.length >= 3 && !/\s[-–—]\s/.test(l) && b.every(x => !/\d/.test(x) && !hint(x) && !STREET.test(x) && !area(x) && !city.test(x)) ? b : [l]; }; // a list dictated on one line
 function addIdeas(text) {
-  const lines = text.split(/\n/).map(cleanLine).filter(l => l.length > 1).slice(0, 40); if (!lines.length) return;
-  for (const l of lines) { const p = fromLink(l), m = !p && l.match(/^(.{2,70}?)\s+[-–]\s+(.{2,})$/), n = p ? p.n : m ? m[1] : l; S.ideas.push({ id: newId('i'), n: n.slice(0, 80), note: m ? m[2].slice(0, 200) : '', k: 'see', t: null, dur: 45, min: 10, keep: 1, ll: null, ...(p ? { ll: p.ll, st: 'ok' } : { st: 'look', q: n }) }); }
-  save(); render(); toast(lines.length === 1 ? 'Added to your ideas' : lines.length + ' ideas added'); lookUp();
+  const lines = text.split(/\n/).map(cleanLine).filter(l => l.length > 1).flatMap(oneOrMany).slice(0, 60); if (!lines.length) return; let n = 0, dup = '';
+  for (const l of lines) {
+    const p = fromLink(l), x = p ? { n: p.n, note: '', say: {} } : readLine(l), k = p ? null : known(x.n), on = k && dayWith(k.id), old = S.ideas.find(i => k ? i.id === k.id : bareName(i.n) === bareName(x.n) && bareName(x.n)); if (!x.n) continue;
+    if (on) { dup = k.n + ' is already on ' + on.name; continue; } if (old) { Object.assign(old, x.say); if (old.no) { delete old.no; n++; } else dup = old.n + ' is already on the list'; continue; }
+    const base = { id: newId('i'), n: x.n, note: x.note, k: 'see', t: null, dur: 45, min: 10, keep: 1, ll: null }; S.cut = S.cut.filter(c => !k || c.id !== k.id);
+    S.ideas.push(k ? { ...untimed(k), st: 'ok', ...(x.note ? { note: x.note } : {}), ...x.say } : p ? { ...base, ll: p.ll, st: 'ok' } : { ...base, ...x.say, st: 'look', q: x.n, say: x.say }); n++;
+  }
+  save(); render(); toast([n === 1 ? 'Added to your list' : n ? n + ' places added' : '', dup].filter(Boolean).join('. ')); lookUp();
 }
 let looking = false;
 async function lookUp() {
   if (looking || PREVIEW) { if (PREVIEW) { S.ideas.forEach(s => { if (s.st === 'look') s.st = 'none'; }); save(); if (tab === 'ideas') renderIdeas(); } return; } looking = true;
   try { for (;;) { const s = S.ideas.find(x => x.st === 'look'); if (!s) break; const all = Object.keys(TRIP.geo.box), cities = all.slice().sort((a, b) => new RegExp(TRIP.geo.words[b], 'i').test(s.q) - new RegExp(TRIP.geo.words[a], 'i').test(s.q)), names = new RegExp('\\b(' + Object.values(TRIP.geo.words).join('|') + ')\\b', 'gi'); let r = null; try { r = await search(s.q.replace(names, '').trim() || s.q, cities); } catch (e) { r = null; }
-    if (r && r.length) { const f = r[0], note = s.note; Object.assign(s, { a: f.a, ll: f.ll, k: f.k, dur: f.dur, min: f.min, light: f.light, hours: f.hours, hn: f.hn, st: 'ok', guess: !sureOf(s.q, f), n: s.n.length < 3 ? f.n : s.n, note }); if (f.n && f.n.toLowerCase() !== s.n.toLowerCase()) s.a = [f.n, f.a].filter(Boolean).join(', '); } else s.st = 'none';
+    if (r && r.length) { const f = r[0], note = s.note; Object.assign(s, facts(f), { a: f.a, st: 'ok', guess: !sureOf(s.q, f), n: nameFor(s, f), note }, s.say || {}); if (f.n && f.n.toLowerCase() !== s.n.toLowerCase()) s.a = [f.n, f.a].filter(Boolean).join(', '); } else { s.st = 'none'; s.n = tidy(s.n); }
     save(); if (tab === 'ideas' && $('#sheet').hidden) renderIdeas(); } } finally { looking = false; }
 }
-const ideaBy = id => [...S.ideas, ...S.cut, ...TRIP.ideas].find(s => s.id === id);
+const ideaBy = id => [...S.ideas, ...S.cut, ...extras()].find(s => s.id === id);
 function ideaSheet(id) {
   const s = ideaBy(id); if (!s) return; const on = dayWith(id); if (on) { planDay = on.id; tab = 'plan'; render(); return stopSheet(id); }
-  const own = S.ideas.some(x => x.id === id), D = 'data-id="' + esc(id) + '"', n = now(), days = s.ll ? S.days.filter(d => d.city === E.city(s.ll) && d.date >= n.date).map(d => ({ d, v: verdict(d, s) })) : [];
+  const mine = S.ideas.some(x => x.id === id), D = 'data-id="' + esc(id) + '"', n = now(), city = s.ll && E.city(s.ll), days = s.ll ? S.days.filter(d => d.city === city && d.date >= n.date).map(d => ({ d, v: verdict(d, s) })) : [], lens = [...new Set([15, 30, 45, 60, 90, 120, 180, s.dur])].sort((a, b) => a - b);
+  const wish = !mine || !s.ll ? '' : '<div class="sec"><h3>How long</h3>' + chipset(lens, s.dur, 'idur', E.span, D) + '</div><div class="sec"><h3>How much do you want it?</h3>' + chipset([2, 1, 0], s.keep, 'ikeep', v => KEEP[v], D) + '</div><div class="sec"><h3>When</h3>' + (days.length > 1 ? chipset(['', ...days.map(x => x.d.id)], s.on || '', 'ion', v => v ? dayById(v).name : 'Any day', D) + '<div style="height:8px"></div>' : '') + chipset(['', 'at'], s.tm === 'at' ? 'at' : '', 'itm', v => v ? 'Booked for' : 'Any time', D) + (s.tm === 'at' ? '<div style="margin-top:12px">' + timeIn('it', id, s.t, 'Booked for') + '</div>' : '') + '</div><div class="sec"><h3>Kind</h3>' + chipset(['food', 'see', 'shop', 'wander'], s.k, 'ikind', v => kName[v], D) + '</div>';
+  const where = days.length ? '<div class="sec"><h3>' + (own() && mine ? 'Or put it on a day yourself' : 'Where it could go') + '</h3>' + days.map(({ d, v }) => '<button class="pick" type="button" data-a="put" ' + D + ' data-d="' + d.id + '"' + (v.b ? '' : ' disabled') + '><span><b>' + d.name + '</b><small class="v ' + (v.no ? 'no' : '') + '">' + esc(cap(v.t)) + (v.b && v.b.after && !v.shut ? '. After ' + esc(v.b.after.n) : '') + '</small></span><span class="plus">' + ic('plus') + '</span></button>').join('') + '</div>' : s.ll ? '<p style="margin-top:12px">That is not near ' + esc(X.and(Object.values(TRIP.geo.names), 'or')) + '.</p>' : '<p style="margin-top:4px">I need to know where it is before I can fit it in.</p>';
   sheet((s.note ? '<p>' + esc(s.note) + '</p>' : '') + (s.a ? '<p class="facts">' + esc(s.a) + '</p>' : '') + (s.hn ? '<p class="facts">' + esc(s.hn) + '</p>' : '') +
-    (days.length ? '<div class="sec"><h3>Where it could go</h3>' + days.map(({ d, v }) => '<button class="pick" type="button" data-a="put" ' + D + ' data-d="' + d.id + '"' + (v.b ? '' : ' disabled') + '><span><b>' + d.name + '</b><small class="v ' + (v.no ? 'no' : '') + '">' + esc(cap(v.t)) + (v.b && v.b.after && !v.shut ? '. After ' + esc(v.b.after.n) : '') + '</small></span><span class="plus">' + ic('plus') + '</span></button>').join('') + '</div>' : s.ll ? '<p style="margin-top:12px">That is not near ' + esc(X.and(Object.values(TRIP.geo.names), 'or')) + '.</p>' : '<p style="margin-top:4px">I need to know where it is before I can fit it in.</p>') +
-    (own && s.guess ? '<div class="note" style="margin-top:12px">I was not sure about this one. Check that it is the place you meant.</div>' : '') + (own ? '<div class="sec"><h3>' + (s.ll ? 'Wrong place?' : 'Find it') + '</h3><form id="find"><div class="field2"><input id="q" type="search" value="' + esc(s.ll ? '' : s.n) + '" placeholder="Name, address or map link" autocomplete="off" enterkeyhint="search" aria-label="Look up a place"><button class="btn small" type="submit">Find</button></div></form><div id="found"></div><div class="rowb" style="margin-top:10px">' + btn('ideapin', ic('map-pin') + 'Pin on the map', D, 'small soft') + btn('idel', ic('trash-2') + 'Delete idea', D, 'small soft') + '</div></div>' : ''), s.n, 'idea' + id);
-  add = { d: (days[0] || {}).d ? days[0].d.id : S.days[0].id, i: null, idea: own ? id : null };
+    (mine && s.no ? '<div style="margin-top:14px">' + btn('take', 'Put it back on the list', D, 'small') + '</div>' : !mine && own() ? '<div style="margin-top:14px">' + btn('take', 'Put it on our list', D, 'small') + '</div>' : '') +
+    (mine && s.guess ? '<div class="note" style="margin-top:12px">I was not sure about this one. Check that it is the place you meant.</div>' : '') + (own() ? wish + where : where + wish) +
+    (mine ? '<div class="sec"><h3>' + (s.ll ? 'Wrong place?' : 'Find it') + '</h3><form id="find"><div class="field2"><input id="q" type="search" value="' + esc(s.ll ? '' : s.n) + '" placeholder="Name, address or map link" autocomplete="off" enterkeyhint="search" aria-label="Look up a place"><button class="btn small" type="submit">Find</button></div></form><div id="found"></div><div class="rowb" style="margin-top:10px">' + btn('ideapin', ic('map-pin') + 'Pin on the map', D, 'small soft') + btn('idel', ic('trash-2') + 'Delete idea', D, 'small soft') + '</div></div>' : ''), s.n, 'idea' + id, () => ideaSheet(id));
+  add = { d: (days[0] || {}).d ? days[0].d.id : S.days[0].id, i: null, idea: mine ? id : null };
+}
+function wish(id, f) { const s = S.ideas.find(x => x.id === id); if (s) { f(s); s.say = { ...(s.say || {}), dur: s.dur, min: s.min, keep: s.keep }; save(); } ideaSheet(id); }
+
+/* ---------- PLAN OUR DAYS: the list sorted into days ---------- */
+let job = 0;
+async function planRun(all) {
+  const n = now(), days = S.days.filter(d => d.date >= n.date && !begun(d)), today = S.days.find(d => d.date === n.date && begun(d)); if (!days.length && !today) return toast('There are no days left to plan.');
+  const again = all ? days.flatMap(d => free(d).map(s => { const { auto, ...x } = clone(s); x.via = null; if (auto) { x.t = null; delete x.tm; } if (x.on || x.tm === 'at') x.on = d.id; return x; })) : [];
+  const items = [...again, ...waiting().map(s => { const { st, q, say, guess, no, ...x } = clone(s); return { ...x, via: null, ...(x.tm === 'at' ? {} : { t: null }) }; })]; if (!items.length) return toast('Put some places on the list first.');
+  closeSheet(); const me = ++job; sheet('<div class="bar"><i></i></div><p class="mute" id="jobsay">Working out how to get between ' + (items.length === 1 ? 'the stops' : 'all ' + items.length + ' places') + '…</p><div style="margin-top:16px">' + btn('close', 'Stop', '', 'soft') + '</div>', 'Planning your days', 'job');
+  const tick = f => { const b = $('.bar i'), t = $('#jobsay'); if (b) b.style.width = Math.round(4 + f * 92) + '%'; if (t && f > .5) t.textContent = 'Trying different days and orders…'; return me === job; }, soon = d => d.date === n.date ? { ...d, go: Math.max(d.go, Math.ceil(n.min / 5) * 5) } : d;
+  await sleep(30); const box = days.map(d => ({ day: soon(d), fixed: all ? d.stops.filter(P.stays) : d.stops })), res = await P.solve(box, TRIP, items, { tick }); if (!res || me !== job) return;
+  const opts = days.map(d => live(d) || {}); if (today) { box.push({ day: today, fixed: today.stops }); res.days.push(today.stops); opts.push(live(today)); }
+  const z = P.settle(box.map(b => b.day), box.map(b => b.fixed), TRIP, res, items, opts); mutate(null, () => { for (const d of z.days) dayById(d.id).stops = d.stops; toList(z.left); }, { quiet: true });
+  const left = []; for (const s of z.left) { await sleep(0); if (me !== job) return; left.push({ id: s.id, n: s.n, why: fitText(fitOf(s)) }); }
+  closeSheet(); planDone({ days: z.days.map(d => d.id).sort((a, b) => S.days.findIndex(d => d.id === a) - S.days.findIndex(d => d.id === b)), left, all: items.length }); topUp();
+}
+function planDone(o) {
+  const ds = o.days.map(dayById), bare = ds.flatMap(free).filter(s => !s.hours && !s.light && s.k !== 'wander' && s.tm !== 'at' && !given().some(g => g.id === s.id));
+  sheet(ds.map(d => { const f = free(d), r = E.run(d, TRIP); return '<button class="pick" type="button" data-a="openday" data-d="' + d.id + '"><span><b>' + d.name + '</b><small>' + esc(f.length ? f.map(s => s.n).join(', ') : d.stops.length ? 'Only your bookings' : 'Nothing on it') + '</small>' + (f.length ? '<small class="v">Out at ' + E.clock(d.go) + ', ' + (d.stay.id === 'home' ? 'home ' : 'back ') + E.clock(r.back.t) + ', ' + r.walk.toFixed(1) + ' miles on foot</small>' : '') + '</span><span class="plus">' + ic('chevron-right') + '</span></button>'; }).join('') +
+    (o.left.length ? '<div class="sec"><h3>' + (o.left.length === 1 ? 'One did not fit' : o.left.length + ' did not fit') + '</h3>' + o.left.map(x => '<button class="pick" type="button" data-a="idea" data-id="' + esc(x.id) + '"><span><b>' + esc(x.n) + '</b><small class="v no">' + esc(x.why) + '</small></span><span class="plus">' + ic('chevron-right') + '</span></button>').join('') + '</div>' : '') +
+    (bare.length ? '<div class="note" style="margin-top:14px">I found no opening hours for ' + esc(X.and(bare.slice(0, 6).map(s => s.n), 'and')) + (bare.length > 6 ? ' and ' + (bare.length - 6) + ' more' : '') + ', so I went by what is usual. Check before you go.</div>' : '') +
+    '<div class="rowb" style="margin-top:16px">' + btn('seeplan', 'Open the plan') + btn('unplan', 'Undo', '', 'soft') + '</div>', o.left.length ? 'Here are your days' : 'Everything fits', 'done', () => planDone(o));
 }
 
 /* ---------- GO: map and directions ---------- */
 let map, meM, routeL, pins, nav = null, follow = true, offN = 0, lastRoute = 0, wake = null, walkT = null, compass = null, RT = {}, trains = {}, stNames = null;
 function initMap() {
   if (map) return; const c = TRIP.wx[TRIP.days[0].city]; map = L.map('map', { zoomControl: false, attributionControl: true }).setView(c, 13);
-  const t = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }); if (HOSTED) t.addTo(map); map.attributionControl.setPrefix(false);
+  const t = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>' }); if (HOSTED) t.addTo(map); map.attributionControl.setPrefix(false);
   routeL = L.layerGroup().addTo(map); pins = L.layerGroup().addTo(map);
   map.on('dragstart', () => { follow = false; mapBtns(); });
   map.on('click', e => { if (!pinning) return; const ll = [+e.latlng.lat.toFixed(5), +e.latlng.lng.toFixed(5)], how = pinning; pinning = false; goPanel(); dropPin(how, ll); });
 }
+const pinFrom = () => ({ tab, sheet: redo, trail: trail.slice() });
+function reopen(b, over) { tab = b.tab; render(); held = true; trail = b.trail.slice(); if (over) { if (b.sheet) trail.push(b.sheet); over(); } else if (b.sheet) b.sheet(); held = false; }
+function unpin() { const b = pinning.back; pinning = false; reopen(b); }
 function dropPin(how, ll) {
-  if (how.idea) { const s = S.ideas.find(x => x.id === how.idea); if (s) { s.ll = ll; s.st = 'ok'; s.guess = false; s.a = 'Pinned on the map'; save(); } tab = 'ideas'; render(); return ideaSheet(how.idea); }
-  if (how.swap) { tab = 'plan'; mutate('Moved the pin', () => withStop(how.swap, s => { s.ll = ll; delete s.out; delete s.pts; s.via = null; s.a = 'Pinned on the map'; })); return stopSheet(how.swap); }
-  draftSheet({ n: 'Pinned spot', ll });
+  if (how.idea) { const s = S.ideas.find(x => x.id === how.idea); if (s) { s.ll = ll; s.st = 'ok'; s.guess = false; s.a = 'Pinned on the map'; save(); } return reopen(how.back); }
+  if (how.swap) { mutate('Moved the pin', () => withStop(how.swap, s => { s.ll = ll; delete s.out; delete s.pts; s.via = null; s.a = 'Pinned on the map'; })); how.back.trail.pop(); how.back.sheet = () => stopSheet(how.swap); return reopen(how.back); }
+  add = { d: how.d, i: how.i }; reopen(how.back, () => draftSheet({ n: 'Pinned spot', ll }));
 }
-function mapBtns() { $('#mapbtns').innerHTML = '<button type="button" data-a="center" aria-pressed="' + follow + '" aria-label="Follow my location">' + ic('locate-fixed') + '</button><button type="button" data-a="fit" aria-label="Show the whole way">' + ic('route') + '</button><button type="button" data-a="voice" aria-pressed="' + S.set.voice + '" aria-label="Spoken directions">' + ic(S.set.voice ? 'volume-2' : 'volume-x') + '</button>'; }
+let goFrom = 'go'; // where Back leads from the map
+const cameFrom = () => { if (tab !== 'go') goFrom = tab; else if (!nav) goFrom = 'go'; };
+function mapBack() { const el = $('#mapback'); if (el) put(el, nav || pinning ? backBtn('goback') : '<span></span>'); }
+function mapBtns() { mapBack(); $('#mapbtns').innerHTML = '<button type="button" data-a="center" aria-pressed="' + follow + '" aria-label="Follow my location">' + ic('locate-fixed') + '</button><button type="button" data-a="fit" aria-label="Show the whole way">' + ic('route') + '</button><button type="button" data-a="voice" aria-pressed="' + S.set.voice + '" aria-label="Spoken directions">' + ic(S.set.voice ? 'volume-2' : 'volume-x') + '</button>'; }
 const here = () => sim ? (sim.ll ? { ll: sim.ll, acc: 5, t: Date.now() } : null) : pos && Date.now() - pos.t < 180000 ? pos : null;
 const goDay = () => dayOf(now().date) || dayById(planDay) || S.days[0];
 function renderGo() { initMap(); mapBtns(); setTimeout(() => { map.invalidateSize(); if (!nav && !pinning) fit(); }, 40); goPanel(); drawMap(); }
@@ -651,7 +777,7 @@ function goPanel() {
   if (pinning) h = '<h1>Tap the spot on the map</h1><p class="mute">Pinch and drag to find it first.</p>' + btn('nopin', 'Cancel', '', 'small soft');
   else if (!nav) {
     const day = goDay(), o = live(day), r = E.run(day, TRIP, o || {}), list = r.rows.filter(x => !x.here && hasTrip(x.leg)), pick = list.slice(0, o ? 4 : 9);
-    h = '<h1>' + (o ? 'Where to?' : esc(day.name) + ' on the map') + '</h1>' + (pick.length || r.back ? pick.map(x => '<button class="pick" type="button" data-a="goleg" data-id="' + esc(x.id) + '" data-d="' + day.id + '"><span><b>' + esc(x.s.n) + '</b><small>' + esc(cap(legWord(x.leg))) + ', leave at ' + E.clock(x.leave) + '</small></span><span class="goto" style="margin:0">Go</span></button>').join('') + (r.back && hasTrip(r.back.leg) ? '<button class="pick" type="button" data-a="goleg" data-id="_back" data-d="' + day.id + '"><span><b>Back to ' + esc(day.stay.n) + '</b><small>' + esc(cap(legWord(r.back.leg))) + '</small></span><span class="goto" style="margin:0">Go</span></button>' : '') : '<p class="mute">Nothing left to get to.</p>');
+    h = '<h1>' + (o ? 'Where to?' : esc(day.name) + ' on the map') + '</h1>' + (pick.length || r.back ? pick.map(x => '<button class="pick" type="button" data-a="goleg" data-id="' + esc(x.id) + '" data-d="' + day.id + '"><span><b>' + esc(x.s.n) + '</b><small>' + esc(cap(legWord(x.leg))) + ', leave at ' + E.clock(x.leave) + '</small></span><span class="goto" style="margin:0">Go</span></button>').join('') + (r.back && hasTrip(r.back.leg) ? '<button class="pick" type="button" data-a="goleg" data-id="_back" data-d="' + day.id + '"><span><b>Back to ' + esc(day.stay.n) + '</b><small>' + esc(cap(legWord(r.back.leg))) + '</small></span><span class="goto" style="margin:0">Go</span></button>' : '') : ''); if (!/data-a="goleg"/.test(h)) h += '<p class="mute">' + (day.stops.length ? 'Nothing left to get to.' : 'Nothing on ' + esc(day.name) + ' yet.') + '</p>' + btn('add', ic('plus') + 'Add a stop', 'data-d="' + day.id + '"', 'small soft');
   } else {
     const s = curSeg(), last = nav.i === nav.segs.length - 1, H = here(); let word = 'Done', links = '';
     if (s.w) {
@@ -672,7 +798,7 @@ function goPanel() {
     h += '<div class="rowb" style="margin-top:13px">' + btn(s.r && !nav.on && s.via ? 'onit' : 'nextseg', word, '', 'small') + (sim && nav.rt ? btn('walk', walkT ? 'Pause' : 'Pretend to walk', '', 'small soft') : '') + '</div><div class="trio">' + links + btn('stopnav', 'Stop', '', 'small soft') + '</div>';
     if (nav.segs.length > 1) h += '<ol class="segb">' + nav.segs.map((x, i) => '<li><button type="button" data-a="seg" data-i="' + i + '" class="' + (i < nav.i ? 'past' : '') + '" ' + (i === nav.i ? 'aria-current="step"' : '') + '>' + (x.r ? bul(x) : ic(x.w ? 'footprints' : x.i ? 'train-front' : 'car') + esc(nav.tour ? x.w[0] : x.ic || (x.w ? 'Walk' : 'Ride'))) + '</button></li>').join('') + '</ol>';
   }
-  put(el, '<div class="wrap">' + h + '</div>'); el.scrollTop = top;
+  put(el, '<div class="wrap">' + h + '</div>'); el.scrollTop = top; mapBack();
 }
 function stopWalk() { clearInterval(walkT); walkT = null; }
 function walkIt() { if (walkT) { stopWalk(); goPanel(); return; } let m = nav.p ? nav.p.along : 0; const mine = nav.rt; walkT = setInterval(() => { if (!nav || nav.rt !== mine) return stopWalk(); m += 14; const a = N.pointAt(mine, m), b = N.pointAt(mine, m + 12); sim.ll = a; sim.min += .17; compass = N.bearing(a, b); track(); simBar(true); }, 260); goPanel(); }
@@ -722,12 +848,12 @@ function renderJournal() {
   const el = $('#v-journal'), n = now(), top = el.scrollTop; if (!jDay || !dayById(jDay)) jDay = (dayOf(n.date) || S.days[0]).id; const day = dayById(jDay), rows = dayTimes(day), ph = photos.filter(p => p.day === day.id), lines = day.stops.filter(s => S.j[s.id]).length, ids = new Set(rows.map(x => x.id)), loose = ph.filter(p => !ids.has(p.stop));
   const item = (x, i) => { const s = x.s, l = thumbs(s.id), j = S.j[s.id], nx = rows[i + 1], ride = nx && nx.leg && nx.leg.segs.find(g => g.r && g.line), has = l.length || j, W = 'data-a="write" data-id="' + esc(s.id) + '"';
     return '<li class="js' + (nx ? ride ? ' ride' : ' foot' : '') + '"' + (ride ? ' style="--lc:#' + ride.line + '"' : '') + '><span class="dot' + (has ? ' has' : '') + '"></span><div class="c"><div class="hr"><div><h3>' + esc(s.n) + '</h3><p class="tm">' + (x.real ? '' : 'Planned for ') + E.clock(x.start) + '</p></div>' + (has ? '' : '<button class="cam" type="button" ' + W + ' aria-label="Photo and a line for ' + esc(s.n) + '">' + ic('camera') + '</button>') + '</div>' + gridHTML(l) + (j ? '<button class="say" type="button" ' + W + '>' + esc(j) + '</button>' : has ? '<button class="say empty" type="button" ' + W + '>Write a line</button>' : '') + '</div></li>'; };
-  put(el, '<div class="sign' + altOf(day) + ' stick"><div class="wrap">' + dayPicker(day.id, 'jday') + '</div></div><div class="sign' + altOf(day) + '" style="padding-top:0"><div class="wrap"><div class="plate"><h1>' + esc(day.title) + '</h1><p>' + (ph.length || lines ? plural(ph.length, 'photo') + ', ' + plural(lines, 'line') : 'Each stop gets your photos and a line about it.') + '</p></div></div></div><div class="wrap"><div class="rowb" style="margin-top:16px">' + btn('bulk', ic('image-plus') + 'Add photos', '', 'small') + btn('share', ic('share') + 'Make it a picture', 'data-d="' + day.id + '"' + (ph.length || lines ? '' : ' disabled'), 'small soft') + '</div><p class="mute" style="margin-top:10px;font-size:15px">Pick as many as you like. They sort themselves by the time they were taken.</p><ol class="jr">' + rows.map(item).join('') + (loose.length ? '<li class="js"><span class="dot"></span><div class="c"><h3>Also that day</h3>' + gridHTML(loose) + '</div></li>' : '') + '</ol></div>');
+  put(el, '<div class="sign' + altOf(day) + ' stick"><div class="wrap">' + dayPicker(day.id, 'jday') + '</div></div><div class="sign' + altOf(day) + '" style="padding-top:0"><div class="wrap"><div class="plate"><h1>' + esc(titleOf(day)) + '</h1><p>' + (ph.length || lines ? plural(ph.length, 'photo') + ', ' + plural(lines, 'line') : 'Each stop gets your photos and a line about it.') + '</p></div></div></div><div class="wrap"><div class="rowb" style="margin-top:16px">' + btn('bulk', ic('image-plus') + 'Add photos', '', 'small') + btn('share', ic('share') + 'Make it a picture', 'data-d="' + day.id + '"' + (ph.length || lines ? '' : ' disabled'), 'small soft') + '</div><p class="mute" style="margin-top:10px;font-size:15px">Pick as many as you like. They sort themselves by the time they were taken.</p><ol class="jr">' + rows.map(item).join('') + (loose.length ? '<li class="js"><span class="dot"></span><div class="c"><h3>Also that day</h3>' + gridHTML(loose) + '</div></li>' : '') + '</ol></div>');
   el.scrollTop = top;
 }
 function writeSheet(id) {
   const s = stopById(id); if (!s) return; const l = thumbs(id);
-  sheet(gridHTML(l) + '<div class="rowb" style="margin-top:12px">' + btn('pics', ic('image-plus') + (l.length ? 'Add more photos' : 'Add photos'), 'data-id="' + esc(id) + '"', 'small') + '</div><label class="f" for="jl" style="margin-top:18px">A line about it</label><textarea id="jl" data-c="line" data-id="' + esc(id) + '" placeholder="What do you want to remember?" maxlength="400">' + esc(S.j[id] || '') + '</textarea><p class="mute" style="margin-top:10px;font-size:15px">Take pictures with the Camera app, then add them from your library. A photo taken from inside this app is not saved to your library.</p><div style="margin-top:14px">' + btn('close', 'Done') + '</div>', s.n, 'write' + id);
+  sheet(gridHTML(l) + '<div class="rowb" style="margin-top:12px">' + btn('pics', ic('image-plus') + (l.length ? 'Add more photos' : 'Add photos'), 'data-id="' + esc(id) + '"', 'small') + '</div><label class="f" for="jl" style="margin-top:18px">A line about it</label><textarea id="jl" data-c="line" data-id="' + esc(id) + '" placeholder="What do you want to remember?" maxlength="400">' + esc(S.j[id] || '') + '</textarea><p class="mute" style="margin-top:10px;font-size:15px">Take pictures with the Camera app, then add them from your library. A photo taken from inside this app is not saved to your library.</p><div style="margin-top:14px">' + btn('wdone', 'Done') + '</div>', s.n, 'write' + id, () => writeSheet(id));
 }
 /* Find the stop a photo belongs to from when it was taken. */
 function stopAt(date, min) { if (min < 180) { date = shift(date, -1); min += 1440; } const d = dayOf(date); if (!d) return null; let best = null; for (const x of dayTimes(d)) { const off = min < x.start ? (x.start - min) * 1.2 : min > x.end ? min - x.end : 0; if (!best || off < best.off) best = { off, id: x.id }; } return best && { day: d.id, stop: best.id }; }
@@ -742,7 +868,7 @@ async function addPhotos(files) {
 }
 async function view(id) {
   const p = photos.find(x => x.id === id), v = $('#viewer'); if (!p) return; const b = await J.full(id); if (!b) return; if (shown) URL.revokeObjectURL(shown.u); shown = { id, u: URL.createObjectURL(b) }; const s = stopById(p.stop);
-  v.innerHTML = '<div class="top"><span>' + esc(s ? s.n : '') + (p.t ? ', ' + E.clock(p.t.min) : '') + '</span><button type="button" data-a="unview" aria-label="Close">' + ic('x') + '</button></div><div class="c"><img alt="" src="' + shown.u + '"></div><div class="rowb">' + btn('pmove', 'Move to another stop', 'data-id="' + id + '"', 'small') + btn('pdel', ic('trash-2') + 'Delete', 'data-id="' + id + '"', 'small') + '</div>'; v.hidden = false;
+  v.innerHTML = '<div class="top">' + backBtn('unview') + '<span>' + esc(s ? s.n : '') + (p.t ? ', ' + E.clock(p.t.min) : '') + '</span></div><div class="c"><img alt="" src="' + shown.u + '"></div><div class="rowb">' + btn('pmove', 'Move to another stop', 'data-id="' + id + '"', 'small') + btn('pdel', ic('trash-2') + 'Delete', 'data-id="' + id + '"', 'small') + '</div>'; v.hidden = false;
 }
 const unview = () => { $('#viewer').hidden = true; $('#viewer').innerHTML = ''; if (shown) { URL.revokeObjectURL(shown.u); shown = null; } };
 /* The day drawn as one tall picture to keep or send. */
@@ -750,7 +876,7 @@ async function poster(dayId) {
   const day = dayById(dayId), W = 1080, L = 150, R = W - 64, rows = dayTimes(day).map(x => ({ ...x, ph: thumbs(x.id), j: S.j[x.id] || '' })).filter(x => x.ph.length || x.j || !x.s.flex && x.s.k !== 'bed'), c = document.createElement('canvas'), g = c.getContext('2d'), F = (w, s) => w + ' ' + s + 'px "Helvetica Neue",Helvetica,"Liberation Sans",Arial,sans-serif';
   const wrapT = (t, w) => { const out = []; let l = ''; for (const q of t.split(/\s+/)) { if (g.measureText(l + ' ' + q).width > w && l) { out.push(l); l = q; } else l = l ? l + ' ' + q : q; } if (l) out.push(l); return out; };
   const grid = n => n === 1 ? [[0, 0, 1, .72]] : n === 2 ? [[0, 0, .5, .5], [.5, 0, .5, .5]] : n === 3 ? [[0, 0, 1 / 3, 1 / 3], [1 / 3, 0, 1 / 3, 1 / 3], [2 / 3, 0, 1 / 3, 1 / 3]] : n === 4 ? [[0, 0, .5, .5], [.5, 0, .5, .5], [0, .5, .5, .5], [.5, .5, .5, .5]] : Array.from({ length: Math.min(n, 9) }, (_, i) => [i % 3 / 3, Math.floor(i / 3) / 3, 1 / 3, 1 / 3]);
-  const pw = R - L; g.font = F(700, 82); const title = wrapT(day.title, W - 128); let y = 118 + title.length * 88 + 96, plan = [];
+  const pw = R - L; g.font = F(700, 82); const title = wrapT(titleOf(day), W - 128); let y = 118 + title.length * 88 + 96, plan = [];
   for (const x of rows) { g.font = F(400, 36); const txt = x.j ? wrapT(x.j, pw) : [], cells = grid(x.ph.length || 0), gh = x.ph.length ? Math.max(...cells.map(z => z[1] + z[3])) * pw : 0; plan.push({ x, y, txt, cells, gh }); y += 62 + 44 + (txt.length ? txt.length * 48 + 14 : 0) + (gh ? gh + 22 : 0) + 50; }
   const H = y + 70, K = Math.min(1, 15000 / H); c.width = Math.round(W * K); c.height = Math.round(H * K); g.scale(K, K); g.fillStyle = '#fff'; g.fillRect(0, 0, W, H); const hh = 118 + title.length * 88 + 40; g.fillStyle = altOf(day) ? '#0b4a86' : '#000'; g.fillRect(0, 0, W, hh); g.fillStyle = '#fff'; g.fillRect(64, 44, W - 128, 7); g.font = F(700, 82); title.forEach((t, i) => g.fillText(t, 60, 142 + i * 88)); g.font = F(500, 34); g.fillStyle = '#c9d0d4'; g.fillText(longDate(day) + ', ' + parts(day)[0], 64, hh - 30);
   const X0 = 96; plan.forEach((q, i) => { const nx = plan[i + 1]; if (!nx) return; const ride = nx.x.leg && nx.x.leg.segs.find(s => s.r && s.line), a = q.y + 22, b = nx.y + 22; g.save(); if (ride) { g.strokeStyle = '#' + ride.line; g.lineWidth = 16; } else { g.strokeStyle = '#8b949a'; g.lineWidth = 9; g.lineCap = 'round'; g.setLineDash([1, 20]); } g.beginPath(); g.moveTo(X0, a); g.lineTo(X0, b); g.stroke(); g.restore(); });
@@ -765,8 +891,8 @@ async function poster(dayId) {
 let sharing = null;
 async function shareDay(dayId) {
   toast('Drawing the day…'); const day = dayById(dayId); let b; try { b = await poster(dayId); } catch (e) { return toast('That did not work. Try with fewer photos.'); } if (!b) return toast('That did not work. Try with fewer photos.');
-  sharing = new File([b], day.name + ' ' + day.title.replace(/[^\w ]/g, '') + '.jpg', { type: 'image/jpeg' }); if (shown) URL.revokeObjectURL(shown.u); shown = { u: URL.createObjectURL(b) }; $('#toast').hidden = true; const v = $('#viewer');
-  v.innerHTML = '<div class="top"><span>' + esc(day.name) + '</span><button type="button" data-a="unview" aria-label="Close">' + ic('x') + '</button></div><div class="c" style="overflow:auto;place-items:start center;-webkit-overflow-scrolling:touch"><img alt="' + esc(day.name) + ' as a strip of stops" src="' + shown.u + '" style="max-height:none;width:100%"></div><div class="rowb" style="padding-top:10px">' + btn('doshare', ic('share') + 'Save or send it', '', 'small') + '</div>'; v.hidden = false;
+  sharing = new File([b], day.name + ' ' + titleOf(day).replace(/[^\w ]/g, '') + '.jpg', { type: 'image/jpeg' }); if (shown) URL.revokeObjectURL(shown.u); shown = { u: URL.createObjectURL(b) }; $('#toast').hidden = true; const v = $('#viewer');
+  v.innerHTML = '<div class="top">' + backBtn('unview') + '<span>' + esc(day.name) + '</span></div><div class="c" style="overflow:auto;place-items:start center;-webkit-overflow-scrolling:touch"><img alt="' + esc(day.name) + ' as a strip of stops" src="' + shown.u + '" style="max-height:none;width:100%"></div><div class="rowb" style="padding-top:10px">' + btn('doshare', ic('share') + 'Save or send it', '', 'small') + '</div>'; v.hidden = false;
 }
 
 /* ---------- BOOKINGS AND SETTINGS ---------- */
@@ -775,21 +901,35 @@ function bookingOf(b) { // follow the plan if a ticket was changed there
 }
 function renderTrip() {
   const el = $('#v-trip'), top = el.scrollTop, act = document.activeElement; if (act && el.contains(act) && /INPUT|TEXTAREA/.test(act.tagName)) return;
-  el.innerHTML = '<div class="sign"><div class="wrap"><div class="hd"><button class="ib" type="button" data-a="tab" data-t="' + (tripBack || 'today') + '" aria-label="Back" style="margin:-4px 0 -4px -12px">' + ic('chevron-left') + '</button><span></span></div><div class="plate"><h1>Bookings</h1></div></div></div><div class="wrap">' + TRIP.bookings.map(bookingOf).map(b => '<div class="tk"><div class="h"><span>' + ic(kIcon[b.k]) + esc(b.n) + '</span><span>' + esc(b.when) + '</span></div><div class="ab"><div><small>' + esc(b.a[0]) + '</small><b>' + esc(b.a[1]) + '</b></div><div><small>' + esc(b.b[0]) + '</small><b>' + esc(b.b[1]) + '</b></div></div><ul>' + b.rows.map(r => '<li>' + esc(r) + '</li>').join('') + (b.tel ? '<li><a class="link" style="color:inherit" href="tel:+1' + b.tel.replace(/\D/g, '') + '">Call ' + esc(b.tel) + '</a></li>' : '') + '</ul><div class="code"><label class="f" for="c-' + b.code + '">Confirmation code</label><input id="c-' + b.code + '" type="text" data-c="code" data-id="' + b.code + '" autocomplete="off" autocapitalize="characters" placeholder="Stays on this phone" value="' + esc(S.codes[b.code] || '') + '"></div></div>').join('') +
+  el.innerHTML = '<div class="sign stick"><div class="wrap">' + backBtn('tab', 'data-t="' + tripBack + '"') + '</div></div><div class="sign" style="padding-top:0"><div class="wrap"><div class="plate"><h1>Bookings</h1></div></div></div><div class="wrap">' + TRIP.bookings.map(bookingOf).map(b => '<div class="tk"><div class="h"><span>' + ic(kIcon[b.k]) + esc(b.n) + '</span><span>' + esc(b.when) + '</span></div><div class="ab"><div><small>' + esc(b.a[0]) + '</small><b>' + esc(b.a[1]) + '</b></div><div><small>' + esc(b.b[0]) + '</small><b>' + esc(b.b[1]) + '</b></div></div><ul>' + b.rows.map(r => '<li>' + esc(r) + '</li>').join('') + (b.tel ? '<li><a class="link" style="color:inherit" href="tel:+1' + b.tel.replace(/\D/g, '') + '">Call ' + esc(b.tel) + '</a></li>' : '') + '</ul><div class="code"><label class="f" for="c-' + b.code + '">Confirmation code</label><input id="c-' + b.code + '" type="text" data-c="code" data-id="' + b.code + '" autocomplete="off" autocapitalize="characters" placeholder="Stays on this phone" value="' + esc(S.codes[b.code] || '') + '"></div></div>').join('') +
     '<div class="blk"><h2>Before you go</h2><div style="margin-top:12px">' + todoHTML() + '</div></div>' +
     '<div class="blk"><h2>Practice a day</h2><p class="mute">Run any day with a pretend clock and location. Your real plan is not touched.</p>' + btn('rehearse', 'Practice', 'style="margin-top:12px"', 'small soft') + '</div>' +
     '<div class="blk"><h2>How fast you two walk</h2><p class="mute">Changes every walking time in the plan.</p><div style="margin-top:12px">' + chipset([25, 20, 17], S.set.pace, 'pace', v => ({ 25: 'Easy', 20: 'Normal', 17: 'Quick' })[v]) + '</div></div>' +
     (HOSTED ? '<div class="blk"><h2>Without a signal</h2><p class="mute" id="saved">' + esc(savedText(needWalks().length)) + '</p></div>' : '') +
     '<div class="blk"><h2>Backup</h2><p class="mute">Everything you change lives on this phone. Copy a backup into a note now and then. Photos are not in it, so save each day as a picture from Journal.</p><div class="rowb" style="margin-top:12px">' + btn('backup', 'Copy a backup', '', 'small soft') + btn('restore', 'Bring one in', '', 'small soft') + '</div></div>' +
     '<div class="blk"><h2>What leaves your phone</h2><p class="mute">' + (PREVIEW ? 'Nothing. This is the try-out copy.' : 'The start and end of a walk go to a free OpenStreetMap routing server, and place names you look up go to its search. The map loads pictures of the area on screen. Train times come from the MTA. Your plan, codes, photos and lines stay here.') + '</p></div>' +
-    '<div class="blk"><div class="rowb">' + btn('resetall', 'Put back the original plan', '', 'small soft') + (HOSTED ? '<a class="btn small soft" href="check.html" target="_blank" rel="noopener">Test this phone</a>' + btn('lock', 'Lock this phone', '', 'small soft') : '') + '</div></div></div>'; el.scrollTop = top;
+    '<div class="blk"><div class="rowb">' + btn('resetall', own() ? 'Clear our own plan' : 'Put back the original plan', '', 'small soft') + (HOSTED ? btn('tab', 'Test this phone', 'data-t="check"', 'small soft') + btn('asklock', 'Lock this phone', '', 'small soft') : '') + '</div></div></div>'; el.scrollTop = top;
 }
 let tripBack = 'today';
+/* Everything the app leans on, tested on this phone. */
+let checks = [], checking = false, locSay = '';
+const checkList = () => {
+  const city = TRIP.days[0].city, c = TRIP.wx[city], n = 2 ** 15, r = c[0] * Math.PI / 180, x = Math.floor((c[1] + 180) / 360 * n), y = Math.floor((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * n);
+  return [['Map pictures', () => new Promise((ok, no) => { const i = new Image(), t = setTimeout(no, 12000); i.onload = () => { clearTimeout(t); ok(); }; i.onerror = no; i.src = 'https://tile.openstreetmap.org/15/' + x + '/' + y + '.png'; })],
+    ['Walking directions', () => osrm('routed-foot/route/v1/foot/' + llq(c) + ';' + llq([c[0] + .004, c[1] + .002]) + '?overview=false')], ['Place search', async () => { if (!(await nomi('library', city)).length) throw 0; }],
+    ['Weather', () => V.get('https://api.open-meteo.com/v1/forecast?latitude=' + c[0] + '&longitude=' + c[1] + '&daily=temperature_2m_max&forecast_days=1', 'json')], ['Live subway trains', () => V.ping()], ['Subway stairs', () => V.stairs()],
+    ['Photo storage', async () => { if (!J.ok()) throw 0; await J.all(); }], ['Opening without a signal', async () => { if (!navigator.serviceWorker || !navigator.serviceWorker.controller) throw 0; }]];
+};
+async function runChecks() { if (checking) return; checking = true; const l = checkList(); checks = l.map(x => ({ n: x[0], st: 0 })); renderCheck(); for (let i = 0; i < l.length; i++) { try { await l[i][1](); checks[i].st = 1; } catch (e) { checks[i].st = 2; } if (tab === 'check') renderCheck(); } checking = false; if (tab === 'check') renderCheck(); }
+function renderCheck() {
+  const el = $('#v-check'), top = el.scrollTop, bad = checks.filter(x => x.st === 2).length, done = checks.length && !checking;
+  put(el, '<div class="sign stick"><div class="wrap">' + backBtn('tab', 'data-t="trip"') + '</div></div><div class="sign" style="padding-top:0"><div class="wrap"><div class="plate"><h1>Phone check</h1><p>' + (!done ? 'Testing everything the app leans on.' : bad ? plural(bad, 'thing') + ' did not answer.' : 'Everything answered.') + '</p></div></div></div><div class="wrap"><div class="blk"><h2>Your location</h2><p class="mute">' + esc(locSay || 'GPS needs your permission once.') + '</p>' + btn('whereami', 'Test my location', 'style="margin-top:12px"') + '</div><ul class="ck">' + checks.map(x => '<li><span>' + x.n + '</span><b class="' + (x.st === 2 ? 'no' : x.st ? '' : 'mute') + '">' + ['Checking…', 'Works', 'Not working'][x.st] + '</b></li>').join('') + '</ul>' + (done && bad ? '<p class="mute" style="margin-top:12px">Check that you are online, then run it again. If only opening without a signal failed, close the app and open it once more.</p>' : '') + (done ? '<div style="margin:16px 0 34px">' + btn('recheck', 'Run it again', '', 'soft') + '</div>' : '') + '</div>'); el.scrollTop = top;
+}
 function backup() { const { prog, ...s } = S, t = 'LIAISON1 ' + btoa(unescape(encodeURIComponent(JSON.stringify({ ...s, prog })))), done = () => toast('Copied. Paste it somewhere safe, like Notes.'); if (navigator.clipboard) navigator.clipboard.writeText(t).then(done, () => sheet('<textarea style="height:240px" readonly>' + t + '</textarea>', 'Copy all of this')); else sheet('<textarea style="height:240px" readonly>' + t + '</textarea>', 'Copy all of this'); }
 function restore(t) { try { const o = JSON.parse(decodeURIComponent(escape(atob(t.replace(/^\s*LIAISON1\s*/, '').replace(/\s+/g, ''))))); if (!o.days || o.v !== 2) throw 0; store.set('lz.s', o); S = adopt({ ...fresh(), ...o }); save(); E.setPace(S.set.pace); closeSheet(); render(); toast('Your plan is back'); } catch (e) { toast('That is not a backup from this app.'); } }
 
 /* ---------- practice ---------- */
-function startSim() { const d = dayOf(now().date) || dayById(planDay) || S.days[0]; undo = []; moved = {}; sim = { date: d.date, min: 600, prog: {}, keep: JSON.stringify({ days: S.days, cut: S.cut, off: S.off, ideas: S.ideas, j: S.j }), ll: null }; nav = null; tab = 'today'; simDay(d.stops[0] && d.stops[0].k === 'plane' ? 15 * 60 + 30 : hardStart(d) ? null : Math.max(540, d.go - 50)); render(); }
+function startSim() { const d = dayOf(now().date) || dayById(planDay) || S.days[0]; undo = []; moved = {}; sim = { date: d.date, min: 600, prog: {}, keep: JSON.stringify({ ...JSON.parse(snap()), j: S.j }), ll: null }; nav = null; tab = 'today'; simDay(d.stops[0] && d.stops[0].k === 'plane' ? 15 * 60 + 30 : hardStart(d) ? null : Math.max(540, d.go - 50)); render(); }
 function simDay(t) { const d = dayOf(sim.date), r = E.run(d, TRIP); sim.min = t || r.rows[Math.min(1, r.rows.length - 1)].start + 5; sim.prog = {}; live(d); simPlace(); lastNudge = 'x'; }
 function simPlace() { const d = dayOf(sim.date), p = sim.prog[sim.date], id = p && (p.at ? p.at.id : p.last), s = d.stops.find(x => x.id === id); sim.ll = s ? (p.at ? s.ll : s.out || s.ll) : d.start.ll; compass = null; }
 function endSim() { stopWalk(); Object.assign(S, JSON.parse(sim.keep)); sim = null; nav = null; undo = []; moved = {}; compass = null; if (meM) { meM.remove(); meM = null; } tab = 'today'; render(); toast('Practice over. Your real plan is unchanged.'); }
@@ -802,28 +942,28 @@ function simBar(light) {
 function render() {
   const tabs = [['today', 'clock', 'Today'], ['plan', 'route', 'Plan'], ['go', 'navigation', 'Go'], ['ideas', 'lightbulb', 'Ideas'], ['journal', 'camera', 'Journal']];
   $('#tabs').innerHTML = tabs.map(t => '<button type="button" data-a="tab" data-t="' + t[0] + '" ' + (tab === t[0] ? 'aria-current="page"' : '') + '>' + ic(t[1]) + t[2] + '</button>').join('');
-  for (const t of [...tabs, ['trip']]) $('#v-' + t[0]).hidden = tab !== t[0];
-  ({ today: renderToday, plan: renderPlan, go: renderGo, ideas: renderIdeas, journal: renderJournal, trip: renderTrip })[tab](); simBar(); awake(tab === 'go' && !!nav && !sim);
+  for (const t of [...tabs, ['trip'], ['check']]) $('#v-' + t[0]).hidden = tab !== t[0];
+  ({ today: renderToday, plan: renderPlan, go: renderGo, ideas: renderIdeas, journal: renderJournal, trip: renderTrip, check: renderCheck })[tab](); simBar(); awake(tab === 'go' && !!nav && !sim);
 }
 function copyText(d) {
-  const r = E.run(d, TRIP, {}), t = longDate(d) + ': ' + d.title + '\n' + E.clock(d.go) + '  Head out\n' + r.rows.map(x => E.clock(x.start) + '  ' + x.s.n + (x.s.a ? ' (' + x.s.a + ')' : '') + (hasTrip(x.leg) ? '\n    ' + legWord(x.leg) + x.leg.segs.filter(s => s.r).map(s => ', ' + s.r + ' to ' + s.to[0]).join('') : '')).join('\n') + (r.back ? '\n' + E.clock(r.back.t) + '  Back at ' + r.back.n : '');
+  const r = E.run(d, TRIP, {}), t = longDate(d) + ': ' + titleOf(d) + '\n' + E.clock(d.go) + '  Head out\n' + r.rows.map(x => E.clock(x.start) + '  ' + x.s.n + (x.s.a ? ' (' + x.s.a + ')' : '') + (hasTrip(x.leg) ? '\n    ' + legWord(x.leg) + x.leg.segs.filter(s => s.r).map(s => ', ' + s.r + ' to ' + s.to[0]).join('') : '')).join('\n') + (r.back ? '\n' + E.clock(r.back.t) + '  Back at ' + r.back.n : '');
   const done = () => toast('Copied. Paste it in a text.'); if (navigator.clipboard) navigator.clipboard.writeText(t).then(done, () => sheet('<textarea style="height:280px" readonly>' + esc(t) + '</textarea>', 'Copy this')); else sheet('<textarea style="height:280px" readonly>' + esc(t) + '</textarea>', 'Copy this');
 }
-const moveTo = (d, id, to) => { const i = d.stops.findIndex(s => s.id === id), [s] = d.stops.splice(i, 1); if (s.tm === 'from') { s.t = null; s.tm = undefined; } d.stops.splice(Math.max(0, Math.min(d.stops.length, to)), 0, s); };
+const moveTo = (d, id, to) => { const i = d.stops.findIndex(s => s.id === id), [s] = d.stops.splice(i, 1); if (s.tm === 'from') { s.t = null; s.tm = undefined; delete s.auto; } d.stops.splice(Math.max(0, Math.min(d.stops.length, to)), 0, s); };
 /* Walking into a later stop: what about the ones in between? */
 function weAreAt(id) {
   const d = dayOf(now().date), p = progFor(d.date), i = d.stops.findIndex(s => s.id === id), miss = d.stops.slice(0, i).filter(s => !p.done.includes(s.id) && !(p.at && p.at.id === s.id) && !s.fix && !s.flex);
   if (!miss.length) return goArrive(id); const names = X.and(miss.map(s => s.n), 'and');
-  sheet('<p style="margin-top:4px">You have not been to ' + esc(names) + ' yet.</p><div class="rowb" style="margin-top:16px">' + btn('after', miss.length === 1 ? 'Do it after this' : 'Do them after this', 'data-id="' + esc(id) + '"') + btn('skipto', miss.length === 1 ? 'Skip it' : 'Skip them', 'data-id="' + esc(id) + '"', 'soft') + btn('been', miss.length === 1 ? 'We did go there' : 'We did go to them', 'data-id="' + esc(id) + '"', 'soft') + '</div>', 'You are at ' + stopById(id).n);
+  sheet('<p style="margin-top:4px">You have not been to ' + esc(names) + ' yet.</p><div class="rowb" style="margin-top:16px">' + btn('after', miss.length === 1 ? 'Do it after this' : 'Do them after this', 'data-id="' + esc(id) + '"') + btn('skipto', miss.length === 1 ? 'Skip it' : 'Skip them', 'data-id="' + esc(id) + '"', 'soft') + btn('been', miss.length === 1 ? 'We did go there' : 'We did go to them', 'data-id="' + esc(id) + '"', 'soft') + '</div>', 'You are at ' + stopById(id).n, 'at' + id, () => weAreAt(id));
 }
 function goArrive(id) { closeSheet(); nav = null; if (tab !== 'plan') tab = 'today'; arrive(id); if (sim) simPlace(); }
 
 /* ---------- what each button does ---------- */
-const startNav = c => { if (!c) return; closeSheet(); startGPS(true); askCompass(); if (c.next) { depart(); if (c.back) { progFor(dayOf(now().date).date).toStay = true; save(); } if (sim) sim.ll = c.prev.out || c.prev.ll; } planDay = c.day.id; setNav(c); tab = 'go'; render(); };
+const startNav = c => { if (!c) return; cameFrom(); closeSheet(); startGPS(true); askCompass(); if (c.next) { depart(); if (c.back) { progFor(dayOf(now().date).date).toStay = true; save(); } if (sim) sim.ll = c.prev.out || c.prev.ll; } planDay = c.day.id; setNav(c); tab = 'go'; render(); };
 const A = {
-  tab: b => { const t = b.dataset.t; if (t === 'trip') tripBack = tab === 'trip' ? tripBack : tab; if (tab === t && t !== 'go') { const v = $('#v-' + t); v.scrollTo({ top: 0, behavior: 'smooth' }); } tab = t; pinning = t === 'go' ? pinning : false; if (tab === 'go') startGPS(true); render(); },
-  close: () => { closeSheet(); render(); }, unview,
-  day: b => { planDay = b.dataset.d; $('#v-plan').scrollTop = 0; render(); }, jday: b => { jDay = b.dataset.d; $('#v-journal').scrollTop = 0; render(); }, openday: b => { planDay = b.dataset.d; tab = 'plan'; $('#v-plan').scrollTop = 0; render(); },
+  tab: b => { const t = b.dataset.t; if (t === 'trip' && tab !== 'trip' && tab !== 'check') tripBack = tab; if (t === 'go' && tab !== 'go') goFrom = tab; if (tab === t && t !== 'go') { const v = $('#v-' + t); v.scrollTo({ top: 0, behavior: 'smooth' }); } tab = t; pinning = t === 'go' ? pinning : false; if (tab === 'go') startGPS(true); render(); if (t === 'check') runChecks(); },
+  close: () => { closeSheet(); render(); }, sback: () => stepBack(), wdone: () => { if (trail.length) stepBack(); else A.close(); }, unview,
+  day: b => { planDay = b.dataset.d; $('#v-plan').scrollTop = 0; render(); }, jday: b => { jDay = b.dataset.d; $('#v-journal').scrollTop = 0; render(); }, openday: b => { closeSheet(); planDay = b.dataset.d; tab = 'plan'; $('#v-plan').scrollTop = 0; render(); },
   stop: b => stopSheet(b.dataset.id), leg: b => legSheet(b.dataset.d, b.dataset.id), times: b => timesSheet(b.dataset.d),
   fix: b => applyFix(+b.dataset.i), sug: b => doSug(b.dataset.id), nosug: b => { S.off[b.dataset.id] = 1; save(); render(); },
   train: b => { const s = TRIP.suggest.find(x => x.id === b.dataset.id), op = s.opts[+b.dataset.i], d = dayWith(s.stop); mutate(op.n.replace(/ to .*/, '') + ' at ' + E.clock(op.t), () => { setDay(withTrain(d, s, op)); S.off[s.id] = 1; }); },
@@ -832,22 +972,30 @@ const A = {
   home: () => { goneHome(dayOf(now().date)); nav = null; render(); },
   undo: doUndo, out: b => { const d = dayOf(now().date), t = +b.dataset.v; progFor(d.date).out = true; mutate(t - now().min < 5 ? 'Off you go' : 'Heading out at ' + E.clock(t), () => { d.go = t; }); }, remorning: () => { progFor(now().date).out = false; save(); render(); },
   add: b => addSheet(b.dataset.d, null), addat: b => addSheet(b.dataset.d, b.dataset.i), pick: b => { const c = cand[+b.dataset.i]; insertStop(c.s, c.v); },
-  hit: b => { const f = found[+b.dataset.i]; if (add.swap) { const id = add.swap; add.swap = null; mutate('Now at ' + (f.a || f.n), () => withStop(id, s => { s.ll = f.ll; s.a = f.a; s.via = null; delete s.out; delete s.pts; if (f.hours) { s.hours = f.hours; s.hn = f.hn; } })); return stopSheet(id); } if (add.idea) { const s = S.ideas.find(x => x.id === add.idea); if (s) { Object.assign(s, { a: [f.n.toLowerCase() === s.n.toLowerCase() ? '' : f.n, f.a].filter(Boolean).join(', '), ll: f.ll, k: f.k, dur: f.dur, min: f.min, light: f.light, hours: f.hours, hn: f.hn, st: 'ok', guess: false }); save(); render(); } return ideaSheet(add.idea); } draftSheet(f); },
+  hit: b => { const f = found[+b.dataset.i]; if (add.swap) { const id = add.swap; add.swap = null; mutate('Now at ' + (f.a || f.n), () => withStop(id, s => { s.ll = f.ll; s.a = f.a; s.via = null; delete s.out; delete s.pts; if (f.hours) { s.hours = f.hours; s.hn = f.hn; } })); return stepBack(() => stopSheet(id)); } if (add.idea) { const s = S.ideas.find(x => x.id === add.idea); if (s) { Object.assign(s, { a: [f.n.toLowerCase() === s.n.toLowerCase() ? '' : f.n, f.a].filter(Boolean).join(', '), ...facts(f), st: 'ok', guess: false }, s.say || {}); save(); render(); } return ideaSheet(add.idea); } draftSheet(f); },
   dk: b => { draft.k = b.dataset.v; drawDraft(); }, dd: b => { draft.dur = +b.dataset.v; draft.min = Math.min(10, draft.dur); drawDraft(); },
   dadd: () => { const { v, ...s } = draft; insertStop({ ...s, n: s.n || 'New stop' }); }, dlater: () => { const { v, ...s } = draft; S.ideas.push({ ...s, st: 'ok' }); save(); closeSheet(); render(); toast('Saved in Ideas'); },
   addhere: () => { const h = here(); if (h) draftSheet({ n: '', ll: h.ll.map(x => +x.toFixed(5)) }); else { startGPS(true); toast(PREVIEW ? 'Location works in the real app, not in this copy.' : 'Waiting for your location. Try again in a few seconds.'); } },
-  addpin: () => { closeSheet(); nav = null; pinning = { d: add.d, i: add.i }; tab = 'go'; render(); map.setView(TRIP.wx[dayById(add.d).city], 13); },
-  addtime: () => { const d = dayById(add.d), i = add.i == null ? d.stops.length : add.i, prev = i ? d.stops[i - 1] : d.start; draftSheet({ n: 'Free time', k: 'wander', ll: prev.out || prev.ll }); }, nopin: () => { pinning = false; renderGo(); },
-  idea: b => ideaSheet(b.dataset.id), put: b => { const s = ideaBy(b.dataset.id), d = dayById(b.dataset.d); add = { d: d.id, i: null }; tab = 'plan'; insertStop({ ...clone(s), t: null, via: null }, verdict(d, s)); }, idel: b => { const id = b.dataset.id; closeSheet(); mutate('Idea deleted', () => { S.ideas = S.ideas.filter(s => s.id !== id); }); }, ideapin: b => { const id = b.dataset.id; closeSheet(); nav = null; pinning = { idea: id }; tab = 'go'; render(); map.setView(TRIP.wx[TRIP.days[0].city], 12); },
-  replace: b => { const id = b.dataset.id, d = dayWith(id); add = { d: d.id, i: d.stops.findIndex(s => s.id === id), swap: id }; sheet('<form id="find"><div class="field2"><input id="q" type="search" placeholder="Name, address or map link" autocomplete="off" enterkeyhint="search" aria-label="Look up a place"><button class="btn small" type="submit">Find</button></div></form><div id="found"></div><div class="rowb" style="margin-top:10px">' + btn('swappin', ic('map-pin') + 'Pin on the map', 'data-id="' + esc(id) + '"', 'small soft') + '</div>', 'Where is ' + stopById(id).n + '?'); },
-  swappin: b => { const id = b.dataset.id, s = stopById(id); closeSheet(); nav = null; pinning = { swap: id }; tab = 'go'; render(); map.setView(s.ll, 15); },
+  addpin: () => { const back = pinFrom(); closeSheet(); nav = null; pinning = { d: add.d, i: add.i, back }; tab = 'go'; render(); map.setView(TRIP.wx[dayById(add.d).city], 13); },
+  addtime: () => { const d = dayById(add.d), i = add.i == null ? d.stops.length : add.i, prev = i ? d.stops[i - 1] : d.start; draftSheet({ n: 'Free time', k: 'wander', ll: prev.out || prev.ll }); }, nopin: unpin,
+  which: b => { const w = b.dataset.v; if (w === S.which) return; if (w === 'own' && !S.alt) return A.askblank(); mutate(w === 'own' ? 'This is your own plan' : 'This is the suggested plan', () => usePlan(w), { quiet: true }); topUp(); },
+  askblank: () => sheet('<p style="margin-top:4px">It keeps your flights, hotels and train, and nothing else. You two put everything you want on one list, and I sort it into days.</p><p style="margin-top:10px">The suggested plan stays saved. You can switch between the two whenever you like.</p><div class="rowb" style="margin-top:18px">' + btn('goblank', 'Start with a blank plan') + btn('close', 'Not now', '', 'soft') + '</div>', 'Start with a blank plan?', 'blank', () => A.askblank()),
+  goblank: () => { closeSheet(); tab = 'ideas'; mutate('Your blank plan is ready. Put everything you want here.', () => usePlan('own'), { quiet: true }); $('#v-ideas').scrollTop = 0; },
+  planall: () => planRun(true), planfill: () => planRun(false), seeplan: () => { closeSheet(); const d = S.days.find(x => !begun(x) && free(x).length); if (d) planDay = d.id; tab = 'plan'; $('#v-plan').scrollTop = 0; render(); }, unplan: () => { closeSheet(); doUndo(); },
+  take: b => { const id = b.dataset.id, i = S.ideas.find(x => x.id === id), s = ideaBy(id); if (!s) return; if (i) delete i.no; else { S.ideas.push({ ...untimed(s), st: 'ok' }); S.cut = S.cut.filter(c => c.id !== id); } save(); if (!$('#sheet').hidden) closeSheet(); render(); toast(s.n + ' is on your list'); },
+  idur: b => wish(b.dataset.id, s => { s.dur = +b.dataset.v; s.min = Math.max(5, Math.round(s.dur / 10) * 5); }), ikeep: b => wish(b.dataset.id, s => { s.keep = +b.dataset.v; }), ikind: b => wish(b.dataset.id, s => { s.k = b.dataset.v; s.say = { ...(s.say || {}), k: s.k }; }),
+  ion: b => wish(b.dataset.id, s => { if (b.dataset.v) s.on = b.dataset.v; else delete s.on; }), itm: b => wish(b.dataset.id, s => { if (b.dataset.v) { s.tm = 'at'; if (s.t == null) s.t = 1140; } else { delete s.tm; s.t = null; } }),
+  idea: b => ideaSheet(b.dataset.id), put: b => { const s = ideaBy(b.dataset.id), d = dayById(b.dataset.d); add = { d: d.id, i: null }; tab = 'plan'; insertStop(s, verdict(d, s)); }, idel: b => { const id = b.dataset.id; closeSheet(); mutate('Idea deleted', () => { S.ideas = S.ideas.filter(s => s.id !== id); }); }, ideapin: b => { const id = b.dataset.id, back = pinFrom(); closeSheet(); nav = null; pinning = { idea: id, back }; tab = 'go'; render(); map.setView(TRIP.wx[TRIP.days[0].city], 12); },
+  replace: b => replaceSheet(b.dataset.id),
+  swappin: b => { const id = b.dataset.id, s = stopById(id), back = pinFrom(); closeSheet(); nav = null; pinning = { swap: id, back }; tab = 'go'; render(); map.setView(s.ll, 15); },
   way: b => setWay(b.dataset.d, b.dataset.id, b.dataset.v), avoid: b => avoid(b.dataset.d, b.dataset.id, b.dataset.v.split(',')), ownset: b => { const m = Math.round(+$('#ownm').value); if (m > 0 && m <= 600) setWay(b.dataset.d, b.dataset.id, 'own', m); else toast('Put in the minutes first.'); },
-  go: b => { const d = dayOf(now().date); startNav(legCtx(d.id, b.dataset.id)); }, goleg: b => startNav(legCtx(b.dataset.d, b.dataset.id)), godir: b => { const d = dayOf(now().date); if (!nav || nav.id !== b.dataset.id) { const c = legCtx(d.id, b.dataset.id); c.next = true; setNav(c); } startGPS(true); tab = 'go'; render(); }, navstay: () => { const d = dayOf(now().date); if (live(d).home) return A.homenow(); startNav(legCtx(d.id, '_back')); },
+  go: b => { const d = dayOf(now().date); startNav(legCtx(d.id, b.dataset.id)); }, goleg: b => startNav(legCtx(b.dataset.d, b.dataset.id)), godir: b => { const d = dayOf(now().date); if (!nav || nav.id !== b.dataset.id) { const c = legCtx(d.id, b.dataset.id); c.next = true; setNav(c); } cameFrom(); startGPS(true); tab = 'go'; render(); }, navstay: () => { const d = dayOf(now().date); if (live(d).home) return A.homenow(); startNav(legCtx(d.id, '_back')); },
   arrive: b => weAreAt(b.dataset.id), been: b => goArrive(b.dataset.id),
   skipto: b => { const id = b.dataset.id, d = dayOf(now().date), p = progFor(d.date), i = d.stops.findIndex(s => s.id === id), miss = d.stops.slice(0, i).filter(s => !p.done.includes(s.id) && !(p.at && p.at.id === s.id) && !s.fix && !s.flex); mutate(null, () => { keepCut(miss); d.stops = d.stops.filter(s => !miss.includes(s)); }); goArrive(id); toast('Skipped ' + X.and(miss.map(s => s.n), 'and')); },
   after: b => { const id = b.dataset.id, d = dayOf(now().date), p = progFor(d.date), first = d.stops.findIndex(s => !p.done.includes(s.id) && !(p.at && p.at.id === s.id)); mutate(null, () => moveTo(d, id, first)); goArrive(id); },
-  tour: b => { const s = stopById(b.dataset.id); closeSheet(); startGPS(true); if (sim) sim.ll = s.ll; setTour(s); tab = 'go'; render(); },
+  tour: b => { const s = stopById(b.dataset.id); cameFrom(); closeSheet(); startGPS(true); if (sim) sim.ll = s.ll; setTour(s); tab = 'go'; render(); },
   nextseg: () => nextSeg(), onit: () => { nav.on = now().min; goPanel(); }, seg: b => { stopWalk(); nav.i = +b.dataset.i; nav.on = null; seg(); }, walk: walkIt, stopnav: () => { stopWalk(); nav = null; render(); },
+  goback: () => { if (pinning) return unpin(); stopWalk(); if (nav && (!nav.live || goFrom === 'go')) nav = null; tab = goFrom; goFrom = 'go'; render(); }, // directions you are following keep running
   center: () => { follow = true; startGPS(2); askCompass(); const h = here(); if (h) map.setView(h.ll, 17); else toast(sim ? '' : PREVIEW ? 'Location works in the real app, not in this copy.' : 'Finding you…'); mapBtns(); }, fit: () => { follow = false; fit(); mapBtns(); }, gps: () => { startGPS(2); askCompass(); }, voice: () => { S.set.voice = !S.set.voice; save(); mapBtns(); say('Voice is on'); },
   found: () => { const d = dayOf(now().date); sheet('<label class="f" for="fn" style="margin-top:4px">What is it?</label><input id="fn" type="text" placeholder="You can skip this" autocomplete="off"><label class="f">How long do you want?</label>' + chipset([15, 30, 45, 60, 90, 120], null, 'linger') + '<p class="mute" style="margin-top:14px">It goes on the day from right now. Everything after it moves, and I tell you if something no longer fits.</p>', 'We found something'); },
   linger: b => { const m = +b.dataset.v, name = ($('#fn') || {}).value || '', d = dayOf(now().date), o = live(d), n = now().min; closeSheet(); const cur = o.at && d.stops.find(x => x.id === o.at.id); mutate(E.span(m) + (name ? ' for ' + name : ' added'), () => {
@@ -856,31 +1004,35 @@ const A = {
   where: () => { const d = dayOf(now().date); sheet('<p class="mute">Pick the stop you are at. Anything before it gets marked done.</p>' + d.stops.map(s => '<button class="pick" type="button" data-a="been" data-id="' + esc(s.id) + '"><b>' + esc(s.n) + '</b>' + ic('chevron-right') + '</button>').join(''), 'Where are you?'); },
   dur: b => { const id = b.dataset.id, v = +b.dataset.v; mutate('Updated', () => withStop(id, s => { s.dur = Math.max(5, Math.min(600, s.dur + v)); s.min = Math.min(s.min, s.dur); }), { series: 'dur' + id }); stopSheet(id); },
   lenmode: b => { const id = b.dataset.id, d = dayWith(id), x = E.run(d, TRIP, live(d) || {}).rows.find(z => z.id === id); mutate('Updated', () => withStop(id, s => { if (b.dataset.v === 'lv') s.lv = Math.round((x ? x.end : s.dur + 600) / 5) * 5; else { if (x) s.dur = Math.max(5, Math.round((x.end - x.start) / 5) * 5); delete s.lv; } })); stopSheet(id); },
-  tmode: b => { const id = b.dataset.id, d = dayWith(id), x = E.run(d, TRIP, live(d) || {}).rows.find(z => z.id === id), v = b.dataset.v; mutate(v ? 'Set to ' + E.clock(stopById(id).t ?? Math.round((x ? x.start : 720) / 5) * 5) : 'Starts when you get there', () => withStop(id, s => { if (!v) { s.t = null; delete s.tm; } else { if (s.t == null) s.t = Math.round((x ? x.start : 720) / 5) * 5; s.tm = v; } })); stopSheet(id); },
+  tmode: b => { const id = b.dataset.id, d = dayWith(id), x = E.run(d, TRIP, live(d) || {}).rows.find(z => z.id === id), v = b.dataset.v; mutate(v ? 'Set to ' + E.clock(stopById(id).t ?? Math.round((x ? x.start : 720) / 5) * 5) : 'Starts when you get there', () => withStop(id, s => { delete s.auto; if (!v) { s.t = null; delete s.tm; } else { if (s.t == null) s.t = Math.round((x ? x.start : 720) / 5) * 5; s.tm = v; } })); stopSheet(id); },
   keep: b => { mutate(E.keepWord[+b.dataset.v], () => withStop(b.dataset.id, s => { s.keep = +b.dataset.v; })); stopSheet(b.dataset.id); }, kind: b => { mutate('Updated', () => withStop(b.dataset.id, s => { s.k = b.dataset.v; })); stopSheet(b.dataset.id); }, cash: b => { mutate('Updated', () => withStop(b.dataset.id, s => { s.cash = !s.cash; })); stopSheet(b.dataset.id); },
   mv: b => { const id = b.dataset.id; mutate('Moved ' + (b.dataset.v < 0 ? 'earlier' : 'later'), () => withStop(id, (s, d) => moveTo(d, id, d.stops.indexOf(s) + +b.dataset.v))); stopSheet(id); },
   today: b => { const id = b.dataset.id, t = dayById(b.dataset.d), s = stopById(id), ok = E.bestInsert(t, TRIP, { ...s, t: s.tm === 'at' ? s.t : null, via: null }, live(t) || {}); if (!ok) return toast('It does not fit anywhere on ' + t.name + '.'); closeSheet(); mutate('Moved to ' + t.name + ', ' + E.clock(ok.start), () => { withStop(id, (x, d) => d.stops.splice(d.stops.indexOf(x), 1)); setDay(ok.day); planDay = t.id; }); },
-  later: b => { closeSheet(); const id = b.dataset.id, s = stopById(id); mutate(s.n + ' is in Ideas', () => withStop(id, (x, d) => { keepCut([x]); d.stops.splice(d.stops.indexOf(x), 1); })); }, skip: b => { closeSheet(); const id = b.dataset.id, s = stopById(id); mutate(s.n + ' is off the plan', () => withStop(id, (x, d) => { keepCut([x]); d.stops.splice(d.stops.indexOf(x), 1); })); },
+  later: b => { closeSheet(); const id = b.dataset.id, s = stopById(id); mutate(s.n + ' is in Ideas', () => withStop(id, (x, d) => { toList([x]); d.stops.splice(d.stops.indexOf(x), 1); })); }, skip: b => { closeSheet(); const id = b.dataset.id, s = stopById(id); mutate(s.n + ' is off the plan', () => withStop(id, (x, d) => { keepCut([x]); d.stops.splice(d.stops.indexOf(x), 1); })); },
   setgo: b => { mutate('Heading out at ' + E.clock(+b.dataset.v), () => { dayById(b.dataset.id).go = +b.dataset.v; }); timesSheet(b.dataset.id); }, setby: b => { const v = +b.dataset.v; mutate(v < 0 ? 'No time limit' : 'Back by ' + E.clock(v), () => { dayById(b.dataset.id).by = v < 0 ? null : v; }); timesSheet(b.dataset.id); },
-  swap: b => { const x = dayById(b.dataset.d), y = dayById(b.dataset.e); mutate('Swapped ' + x.name + ' and ' + y.name, () => { for (const k of ['stops', 'title', 'go']) [x[k], y[k]] = [y[k], x[k]]; }); },
+  swap: b => { const x = dayById(b.dataset.d), y = dayById(b.dataset.e); mutate('Swapped ' + x.name + ' and ' + y.name, () => { for (const k of ['stops', 'title', 'go', 'named']) [x[k], y[k]] = [y[k], x[k]]; }); },
   copy: b => copyText(dayById(b.dataset.d)),
-  reset: b => { const id = b.dataset.d, o = clone(TRIP.days.find(d => d.id === id)); mutate(o.name + ' is back to the original', () => { const ids = new Set(o.stops.map(s => s.id)); for (const d of S.days) if (d.id !== id) d.stops = d.stops.filter(s => !ids.has(s.id)); S.cut = S.cut.filter(c => !ids.has(c.id)); setDay(o); S.base[id] = hash(o); delete S.newer[id]; TRIP.suggest.forEach(s => { if (s.day === id) delete S.off[s.id]; }); }); },
-  resetall: () => mutate('The original plan is back', () => { S.days = clone(TRIP.days); S.cut = []; S.off = {}; S.newer = {}; S.base = fresh().base; }),
+  reset: b => { if (own()) { const d = dayById(b.dataset.d), l = free(d); return l.length ? mutate(d.name + ' is clear. ' + (l.length === 1 ? 'The stop is' : 'The stops are') + ' back on your list', () => { d.stops = d.stops.filter(P.stays); toList(l); }, { quiet: true }) : toast('There is nothing to clear on ' + d.name + '.'); } const id = b.dataset.d, o = clone(TRIP.days.find(d => d.id === id)); mutate(o.name + ' is back to the original', () => { const ids = new Set(o.stops.map(s => s.id)); for (const d of S.days) if (d.id !== id) d.stops = d.stops.filter(s => !ids.has(s.id)); S.cut = S.cut.filter(c => !ids.has(c.id)); setDay(o); S.base[id] = hash(o); delete S.newer[id]; TRIP.suggest.forEach(s => { if (s.day === id) delete S.off[s.id]; }); }); },
+  resetall: () => own() ? mutate('Only your bookings are left. The rest is back on your list', () => { const l = S.days.filter(d => !begun(d)).flatMap(free), b = blank(); Object.assign(S, b, { cut: S.cut }); toList(l); }, { quiet: true }) : mutate('The original plan is back', () => { S.days = clone(TRIP.days); S.cut = []; S.off = {}; S.newer = {}; S.base = fresh().base; }),
   todo: b => { S.todo[b.dataset.id] = !S.todo[b.dataset.id]; save(); render(); }, pace: b => { S.set.pace = +b.dataset.v; save(); E.setPace(S.set.pace); render(); }, backup, restore: () => sheet('<textarea id="rs" style="height:180px" placeholder="Paste the backup here"></textarea><div style="margin-top:12px">' + btn('dorestore', 'Bring it in') + '</div><p class="mute" style="margin-top:10px">This replaces the plan on this phone.</p>', 'Bring in a backup'), dorestore: () => restore($('#rs').value),
   rehearse: startSim, endsim: endSim, lock: () => { store.del('lz.k'); location.reload(); },
   write: b => writeSheet(b.dataset.id), pics: b => { picks = { id: b.dataset.id, day: dayWith(b.dataset.id).id }; $('#pics').click(); }, bulk: () => { picks = { day: jDay }; $('#pics').click(); }, view: b => view(b.dataset.id),
   pdel: async b => { const id = b.dataset.id; await J.del(id); photos = photos.filter(p => p.id !== id); unview(); render(); if (/^write/.test(sheetKey)) writeSheet(sheetKey.slice(5)); toast('Photo deleted'); },
-  pmove: b => { const p = photos.find(x => x.id === b.dataset.id), d = dayById(p.day); unview(); sheet(S.days.map(q => '<div class="sec"' + (q === S.days[0] ? ' style="border:0;margin:0;padding:0"' : '') + '><h3>' + q.name + '</h3>' + q.stops.map(s => '<button class="pick" type="button" data-a="pto" data-id="' + p.id + '" data-s="' + esc(s.id) + '"><b>' + esc(s.n) + '</b>' + (s.id === p.stop ? ic('check') : '<span></span>') + '</button>').join('') + '</div>').join(''), 'Which stop is it from?'); },
-  pto: async b => { const p = photos.find(x => x.id === b.dataset.id), d = dayWith(b.dataset.s); p.stop = b.dataset.s; p.day = d.id; await J.move(p.id, p.stop, p.day); closeSheet(); render(); toast('Moved to ' + stopById(p.stop).n); },
+  pmove: b => { const p = photos.find(x => x.id === b.dataset.id), d = dayById(p.day); unview(); sheet(S.days.map(q => '<div class="sec"' + (q === S.days[0] ? ' style="border:0;margin:0;padding:0"' : '') + '><h3>' + q.name + '</h3>' + q.stops.map(s => '<button class="pick" type="button" data-a="pto" data-id="' + p.id + '" data-s="' + esc(s.id) + '"><b>' + esc(s.n) + '</b>' + (s.id === p.stop ? ic('check') : '<span></span>') + '</button>').join('') + '</div>').join(''), 'Which stop is it from?', 'pmove', () => A.pmove(b)); },
+  pto: async b => { const p = photos.find(x => x.id === b.dataset.id), d = dayWith(b.dataset.s); p.stop = b.dataset.s; p.day = d.id; await J.move(p.id, p.stop, p.day); render(); if (trail.length) stepBack(); else closeSheet(); toast('Moved to ' + stopById(p.stop).n); },
   share: b => shareDay(b.dataset.d), doshare: async () => { try { if (navigator.canShare && navigator.canShare({ files: [sharing] })) await navigator.share({ files: [sharing] }); else { const a = document.createElement('a'); a.href = shown.u; a.download = sharing.name; a.click(); } } catch (e) {} },
+  recheck: () => runChecks(),
+  whereami: () => { const say = t => { locSay = t; if (tab === 'check') renderCheck(); }; if (!navigator.geolocation) return say('This browser has no location.'); say('Asking your phone…'); navigator.geolocation.getCurrentPosition(p => say('Found you, to within about ' + Math.max(10, Math.round(p.coords.accuracy * 3.28 / 10) * 10) + ' feet. Directions will work.'), e => say(e.code === 1 ? 'Location is blocked. In Settings, open Privacy, Location Services, Safari Websites, and allow it.' : 'No location from here. Try near a window.'), { enableHighAccuracy: true, timeout: 20000 }); },
+  asklock: () => sheet('<p style="margin-top:4px">You will need the passcode to get back in. Your plan and photos stay on this phone.</p><div class="rowb" style="margin-top:16px">' + btn('lock', 'Lock it') + btn('close', 'Never mind', '', 'soft') + '</div>', 'Lock the app?'),
   reload: () => location.reload()
 };
-const TIMES = /^(aim|lv|fixt|fixe|go|by|ho|hc)$/;
+const TIMES = /^(it|aim|lv|fixt|fixe|go|by|ho|hc)$/;
 function applyTime(c, id, v) {
+  if (c === 'it') return wish(id, s => { if (v) { s.t = fromInput(v); s.tm = 'at'; } else { s.t = null; delete s.tm; } });
   if (!v) { if (c === 'ho' || c === 'hc') { mutate('Hours cleared', () => withStop(id, (s, d) => { if (s.hours) { delete s.hours; } })); stopSheet(id); } return; } const t = fromInput(v);
   if (c === 'go') { mutate('Heading out at ' + E.clock(t), () => { dayById(id).go = t; }); return timesSheet(id); } if (c === 'by') { mutate('Back by ' + E.clock(t), () => { dayById(id).by = t; }); return timesSheet(id); }
   mutate(c === 'lv' ? 'Leaving at ' + E.clock(t) : c === 'fixe' ? 'Gets in at ' + E.clock(t) : c === 'ho' || c === 'hc' ? 'Hours changed' : 'Set to ' + E.clock(t), () => withStop(id, (s, d) => {
-    if (c === 'aim' || c === 'fixt') s.t = t; else if (c === 'lv') s.lv = t; else if (c === 'fixe') { s.dur = Math.max(5, (t < s.t ? t + 1440 : t) - s.t); s.min = s.dur; }
+    if (c === 'aim' || c === 'fixt') { s.t = t; delete s.auto; } else if (c === 'lv') s.lv = t; else if (c === 'fixe') { s.dur = Math.max(5, (t < s.t ? t + 1440 : t) - s.t); s.min = s.dur; }
     else { const h = s.hours && s.hours[d.dow] || [540, 1320]; s.hours = { ...(s.hours || {}), [d.dow]: c === 'ho' ? [t, Math.max(h[1], t + 30)] : [Math.min(h[0], t - 30), t] }; s.unsure = false; }
   })); stopSheet(id);
 }
@@ -900,7 +1052,7 @@ document.addEventListener('input', e => {
 document.addEventListener('change', e => {
   const c = e.target.dataset && e.target.dataset.c, id = e.target.dataset && e.target.dataset.id, v = e.target.value; if (!c) return;
   if (c === 'simday') { sim.date = v; planDay = dayOf(v).id; nav = null; const d = dayOf(v); simDay(hardStart(d) ? null : Math.max(540, d.go - 50)); return render(); }
-  if (c === 'name' && v.trim()) { mutate('Renamed', () => withStop(id, s => { s.n = v.trim(); })); const h = $('#sheet .sh h2'); if (h) h.textContent = v.trim(); return; } if (c === 'note') { mutate('Note saved', () => withStop(id, s => { s.note = v.trim(); })); return; } if (c === 'dtitle' && v.trim()) { mutate('Renamed', () => { dayById(id).title = v.trim(); }); return; }
+  if (c === 'name' && v.trim()) { mutate('Renamed', () => withStop(id, s => { s.n = v.trim(); })); const h = $('#sheet .sh h2'); if (h) h.textContent = v.trim(); return; } if (c === 'note') { mutate('Note saved', () => withStop(id, s => { s.note = v.trim(); })); return; } if (c === 'dtitle' && v.trim()) { mutate('Renamed', () => { const d = dayById(id); d.title = v.trim(); if (own()) d.named = 1; }); return; }
   if (!TIMES.test(c)) return; pend = { c, id, v }; if (document.activeElement !== e.target) commit();
 });
 document.addEventListener('focusout', e => { if (pend && e.target.dataset && TIMES.test(e.target.dataset.c || '')) setTimeout(commit, 300); }); // a moment's grace, so a tap on another button is not lost
