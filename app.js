@@ -7,7 +7,7 @@ const ic = n => '<svg class="i" viewBox="0 0 24 24" aria-hidden="true">' + (wind
 const store = { get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } }, del(k) { try { localStorage.removeItem(k); } catch (e) {} } };
 const PREVIEW = !!window.TRIP_PREVIEW, HOSTED = !PREVIEW;
 let TRIP, S, tab = 'today', planDay = null, jDay = null, sim = null, undo = [], pos = null, watch = null, wx = null, lastNudge = '', photos = [];
-let moved = {}, movedBase = null, movedAt = 0, series = '';
+let moved = {}, movedBase = null, movedAt = 0, movedWho = '', series = '';
 
 /* ---------- clock and words ---------- */
 function nyNow() {
@@ -59,7 +59,7 @@ function adopt(s) {
   for (const d of TRIP.days) {
     const i = p.days.findIndex(x => x.id === d.id), h = hash(d);
     if (i < 0) { p.days.push(clone(d)); p.base[d.id] = h; } else if (p.base[d.id] === h) continue;
-    else if (hash(p.days[i]) === p.base[d.id]) { p.days[i] = clone(d); p.base[d.id] = h; delete p.newer[d.id]; } else p.newer[d.id] = h;
+    else if (hash(p.days[i]) === p.base[d.id]) { p.days[i] = clone(d); p.base[d.id] = h; delete p.newer[d.id]; } else if (hash(p.days[i]) === h) { p.base[d.id] = h; delete p.newer[d.id]; } else p.newer[d.id] = h;
   }
   if (q) for (const d of TRIP.days) for (const t of d.stops.filter(P.stays)) { // your own plan follows a booking when its details change
     const h = core(t), was = q.base[t.id], day = q.days.find(x => x.id === d.id), k = day ? day.stops.findIndex(x => x.id === t.id) : -1; if (was === h) continue;
@@ -67,13 +67,13 @@ function adopt(s) {
   }
   return s;
 }
-function save() { if (!sim && !store.set('lz.s', S)) toast('This phone is out of space for the app. The last change may not be kept.'); }
+function save() { if (!sim && !store.set('lz.s', S)) toast('This phone is out of space for the app. The last change may not be kept.'); noteSoon(); }
 const snap = () => JSON.stringify({ ideas: S.ideas, which: S.which, alt: S.alt, ...Object.fromEntries(PLAN.map(k => [k, S[k]])) });
 const runs = () => Object.fromEntries(S.days.map(d => [d.id, E.run(d, TRIP, live(d) || {})]));
 /* Every change to the plan goes through here, so it can be undone and so the app can show what moved because of it. */
 function mutate(label, fn, o = {}) {
   if (!(o.series && o.series === series && Date.now() - movedAt < 20000)) { movedBase = runs(); undo.push(snap()); if (undo.length > 40) undo.shift(); }
-  series = o.series || ''; fn(); save(); const after = runs(); moved = {}; movedAt = Date.now();
+  series = o.series || ''; fn(); save(); const after = runs(); moved = {}; movedAt = Date.now(); movedWho = '';
   if (!o.quiet) for (const d of S.days) { const m = E.moved(movedBase[d.id], after[d.id]); if (Object.keys(m).length) moved[d.id] = m; }
   render(); if (label) toast(label, 'Undo', doUndo);
 }
@@ -291,7 +291,7 @@ function renderOff(el, n) {
   put(el, '<div class="field"><div class="wrap"><div class="top"><b>' + esc(TRIP.title) + '</b>' + ticketBtn + '</div><div class="plate"><div class="num">' + d + '<small>' + (d === 1 ? 'day' : 'days') + '</small></div><h1>until you fly</h1><p class="sub">' + esc(longDate(first)) + '. Leave home at ' + E.clock(first.go) + (fly ? ' for the ' + E.clock(fly.t) + ' flight.' : '.') + '</p><div class="rowb">' + btn('tab', 'Open the plan', 'data-t="plan"') + btn('rehearse', 'Practice a day', '', 'line') + '</div></div></div></div><div class="wrap">' +
     installHint() +
     '<div class="blk"><h2>Your five days</h2>' + S.days.map(x => { const q = E.run(x, TRIP); return '<button class="pick" type="button" data-a="openday" data-d="' + x.id + '"><span><b>' + x.name + ': ' + esc(titleOf(x)) + '</b><small>' + (realStops(x).length ? plural(realStops(x).length, 'stop') : x.stops.length ? 'Only your bookings' : 'Nothing planned yet') + (x.stops.length ? ', out at ' + E.clock(x.go) + ', ' + (x.stay.id === 'home' ? 'home ' : 'back ') + E.clock(q.back.t) : '') + (wxText(x) ? '. ' + esc(wxText(x)) : '') + '</small><small style="margin-top:5px">' + dayBuls(q) + '</small>' + (q.issues.length ? '<small class="v no">' + esc(E.issueText(q.issues[0], x)) + '</small>' : '') + '</span>' + ic('chevron-right') + '</button>'; }).join('') + '</div>' +
-    '<div class="blk"><h2>' + (open ? open + ' things to settle before you go' : 'All set before you go') + '</h2><div style="margin-top:12px">' + todoHTML() + '</div></div></div>'); el.scrollTop = top;
+    '<div class="blk"><h2>' + (open ? (open === 1 ? 'One thing' : open + ' things') + ' to settle before you go' : 'All set before you go') + '</h2><div style="margin-top:12px">' + todoHTML() + '</div></div></div>'); el.scrollTop = top;
 }
 const standalone = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches, iOS = /iPhone|iPad/.test(navigator.userAgent);
 const installHint = () => HOSTED && iOS && !standalone() ? '<div class="sug"><h3>Put this on your Home Screen</h3><p>You are in Safari. Tap the three dots beside the address bar, then Share, then Add to Home Screen, and use it from there. It opens full screen and works without a signal. What you change here in Safari does not carry over.</p></div>' : '';
@@ -347,7 +347,7 @@ function renderPlan() {
   put(el, '<div class="sign' + altOf(day) + ' stick"><div class="wrap">' + dayPicker(day.id, 'day') + '</div></div><div class="sign' + altOf(day) + '" style="padding-top:0"><div class="wrap"><div class="plate"><h1>' + esc(titleOf(day)) + '</h1><div class="bl">' + dayBuls(r) + '</div><p>' + esc(sum) + '</p></div></div></div><div class="wrap">' + whichBar() + listCard() + fixCard(day, o) +
     (S.newer[day.id] ? '<div class="sug"><h3>There is an updated plan for ' + day.name + '</h3><p>You changed this day yourself, so I left it alone.</p><div class="rowb">' + btn('newer', 'Use the update', 'data-d="' + day.id + '"', 'small') + btn('nonewer', 'Keep ours', 'data-d="' + day.id + '"', 'small soft') + '</div></div>' : '') +
     (wet ? '<div class="sug"><h3>' + day.name + ' looks wet</h3><p>' + w.p + '% chance, against ' + w2.p + '% on ' + twin.name + '. ' + (own() ? 'Some of this day is outdoors.' : 'Both days are mostly outdoors.') + '</p>' + btn('swap', 'Swap the two days', 'data-d="' + day.id + '" data-e="' + twin.id + '"', 'small') + '</div>' : '') + sugs.slice(0, 1).map(s => sugCard(s, day)).join('') +
-    (movedN && Date.now() - movedAt < 90000 ? '<p class="mute" style="margin-top:14px">' + plural(movedN, 'stop') + ' moved. The old times are marked. <button class="link" type="button" data-a="undo">Undo</button></p>' : '') +
+    (movedN && Date.now() - movedAt < 90000 ? '<p class="mute" style="margin-top:14px">' + plural(movedN, 'stop') + (movedWho ? ' moved after a change from ' + esc(movedWho) + '. The old times are marked.</p>' : ' moved. The old times are marked. <button class="link" type="button" data-a="undo">Undo</button></p>') : '') +
     '<ol class="tl">' + li + '</ol>' + (r.back && day.by != null && day.by - r.back.t >= 30 ? '<button class="tail" type="button" data-a="addat" data-d="' + day.id + '" data-i="' + day.stops.length + '"><span>' + E.span(day.by - r.back.t) + ' open<small>until ' + E.clock(day.by).replace(':00', '') + '</small></span><em>' + ic('plus') + 'add something</em></button>' : '') + '<div class="pfoot">' + btn('add', ic('plus') + 'Add a stop', 'data-d="' + day.id + '"') + '<div class="rowb" style="margin-top:10px">' + (twin ? btn('swap', 'Swap with ' + twin.name, 'data-d="' + day.id + '" data-e="' + twin.id + '"', 'small soft') : '') + btn('copy', 'Copy as text', 'data-d="' + day.id + '"', 'small soft') + btn('reset', own() ? 'Clear this day' : 'Start this day over', 'data-d="' + day.id + '"', 'small soft') + (undo.length ? btn('undo', ic('undo-2') + 'Undo', '', 'small soft') : '') + '</div></div></div>');
   el.scrollTop = top;
 }
@@ -481,11 +481,11 @@ function fromLink(t) {
   const n = (u.match(/[?&]name=([^&]+)/) || u.match(/\/place\/([^/@?]+)/) || u.match(/[?&]q=([^&\d-][^&]*)/) || [])[1];
   return { n: n ? n.trim() : 'Dropped pin', a: '', ll: [+m[1], +m[2]], k: 'see', dur: 45, min: 10, keep: 1, t: null };
 }
-async function search(q, cities) {
+async function search(q, cities, dead = new Set()) { // dead: what has already failed to answer, so it is not asked again right away
   const l = fromLink(q); if (l) return [l]; if (/^https?:/i.test(q)) throw new Error('That link does not show where the place is. Type its name instead.');
-  let ok = false; const ask = async (f, ...a) => { try { const r = await f(...a); ok = true; return r; } catch (e) { return []; } };
-  for (const c of cities) { let r = await ask(nomi, q, c); if (!r.length) r = await ask(photon, q, c); if (!r.length) for (const v of variants(q)) { r = await ask(nomi, v, c); if (r.length) break; } if (r.length) return r; }
-  if (!ok) throw new Error('Place search needs a connection. Pin the spot on the map instead.'); return [];
+  let ok = false; const ask = async (f, w, c) => { if (dead.has(f)) return []; try { const r = await f(w, c); if (f === nomi) ok = true; return r; } catch (e) { dead.add(f); return []; } }; // only the main search can say that a place is not there
+  for (const c of cities) { let r = await ask(nomi, q, c); if (!r.length) r = await ask(photon, q, c); if (!r.length) for (const v of variants(q)) { r = await ask(nomi, v, c); if (r.length) break; } if (!r.length) r = await ask(cityByName, q, c); if (r.length) return r; }
+  if (!ok) throw Object.assign(new Error(navigator.onLine === false ? 'There is no connection, so I cannot look that up. Pin the spot on the map instead.' : 'Place search is not answering. Try again in a minute, or pin the spot on the map.'), { down: true }); return [];
 }
 /* The guide: kinds of place ("pizza", "bookstore") and the ones worth going to. It comes with the plan. */
 const CATS = () => (TRIP.guide && TRIP.guide.cats) || [], catBy = id => CATS().find(c => c.id === id);
@@ -528,13 +528,22 @@ const optRow = (x, a, k, extra = '') => '<button class="pick" type="button" data
 /* Whatever else is close by. A city's own list of open restaurants where there is one, otherwise the map. Chains are left out unless a chain is the point, as with a pharmacy. */
 const canLook = (c, ll) => !!(c.near || c.cu || c.q && ((TRIP.guide || {}).live || {})[E.city(ll)]), niceName = t => t.toLowerCase().replace(/\s+/g, ' ').trim().replace(/(^|[\s(&\/.-])([a-z])/g, (m, a, b) => a + b.toUpperCase()).replace(/\b(Nyc|Ny|Bbq|Ii|Iii)\b/g, m => m.toUpperCase());
 const isChain = n => (TRIP.guide || {}).chains && new RegExp('(?:^|[^a-z])(?:' + TRIP.guide.chains + ')', 'i').test(n), closest = (l, ll) => l.sort((a, b) => E.miles(ll, a.ll) - E.miles(ll, b.ll)).slice(0, 6);
+async function cityRows(g, where) { // seen by an inspector in the last two and a half years
+  const since = new Date(Date.now() - 7.9e10).toISOString(); return (await V.get(g.url + '?$select=' + encodeURIComponent(g.select) + '&$group=' + encodeURIComponent(g.group) + '&$limit=400&$where=' + encodeURIComponent(where), 'json')).filter(x => x.dba && x.la && x.d > since && !new RegExp(g.skip, 'i').test(x.dba));
+}
+const cityPlace = (x, c) => { const when = MON[+x.d.slice(5, 7) - 1] + ' ' + x.d.slice(0, 4); return { n: niceName(x.dba), a: [x.building, niceName(x.street || '')].filter(Boolean).join(' '), ll: [+x.la, +x.lo], ...c, keep: 1, t: null, seen: 'inspected by the city in ' + when, unsure: true, hn: 'The city last inspected it in ' + when + '. I have no opening hours for it.' }; };
+async function cityByName(q, city) { // for a restaurant that neither map search has
+  const g = ((TRIP.guide || {}).live || {})[city], w = plain(q).replace(new RegExp('\\b(' + Object.values(TRIP.geo.words).join('|') + ')\\b', 'g'), ' ').split(/[^a-z0-9]+/).filter(x => x.length > 2 && !SMALL.test(x)).map(x => x.length > 3 ? x.replace(/s$/, '') : x).slice(0, 4); if (!g || !w.length) return [];
+  const b = bareName(q), far = n => { const m = bareName(n); return m === b ? 0 : m.startsWith(b) ? 1 : 2; }, p = $('#found') && !$('#sheet').hidden && !add.idea ? nearPoint() : null, from = p && E.city(p) === city ? p : TRIP.wx[city], away = x => E.miles(from, [+x.la, +x.lo]); // the same name twenty times over: the closest one first
+  return (await cityRows(g, w.map(x => "upper(dba) like '%" + x.toUpperCase() + "%'").join(' and '))).sort((x, y) => far(x.dba) - far(y.dba) || away(x) - away(y)).slice(0, 6).map(x => { const t = /coffee|caf[eé]|espresso|bakery|bagel|do(?:ugh)?nut|gelato|ice cream|patisserie/i.test(x.dba) ? 'cafe' : /\b(bar|pub|tavern|saloon)\b/i.test(x.dba) ? 'bar' : 'restaurant', dur = lengthOf('food', t); return { ...cityPlace(x, { k: 'food', dur, min: Math.max(10, Math.round(dur / 10) * 5) }), ...(t === 'bar' ? { bar: 1 } : {}), ...(early(x.dba, t) ? { am: 1 } : {}) }; });
+}
 async function cityList(c, ll) {
-  const g = TRIP.guide.live[E.city(ll)], since = new Date(Date.now() - 7.9e10).toISOString(); let l = []; // seen by an inspector in the last two and a half years
+  const g = TRIP.guide.live[E.city(ll)]; let l = [];
   for (const r of [.007, .02]) {
     const w = '(' + c.q + ') and latitude>' + (ll[0] - r).toFixed(5) + ' and latitude<' + (ll[0] + r).toFixed(5) + ' and longitude>' + (ll[1] - r * 1.3).toFixed(5) + ' and longitude<' + (ll[1] + r * 1.3).toFixed(5);
-    const rows = (await V.get(g.url + '?$select=' + encodeURIComponent(g.select) + '&$group=' + encodeURIComponent(g.group) + '&$limit=400&$where=' + encodeURIComponent(w), 'json')).filter(x => x.dba && x.la && x.d > since && !new RegExp(g.skip, 'i').test(x.dba) && !isChain(x.dba)), n = {};
+    const rows = (await cityRows(g, w)).filter(x => !isChain(x.dba)), n = {};
     for (const x of rows) { const k = bareName(x.dba); n[k] = (n[k] || 0) + 1; }
-    l = rows.filter(x => n[bareName(x.dba)] < 3).map(x => { const when = MON[+x.d.slice(5, 7) - 1] + ' ' + x.d.slice(0, 4); return { n: niceName(x.dba), a: [x.building, niceName(x.street || '')].filter(Boolean).join(' '), ll: [+x.la, +x.lo], k: c.k, dur: c.dur, min: c.min, keep: 1, t: null, seen: 'inspected by the city in ' + when, unsure: true, hn: 'The city last inspected it in ' + when + '. I have no opening hours for it.' }; });
+    l = rows.filter(x => n[bareName(x.dba)] < 3).map(x => cityPlace(x, { k: c.k, dur: c.dur, min: c.min }));
     if (l.length >= 3) break;
   }
   return closest(l, ll);
@@ -595,7 +604,7 @@ function drawKind(out) {
 function drawFound() {
   const out = $('#found'), day = dayById(add.d); if (!out) return; if (add.kind) return drawKind(out);
   const on = f => !add.swap && !add.idea && f.id && dayWith(f.id);
-  out.innerHTML = found.length ? found.map((f, k) => '<button class="pick" type="button" data-a="hit" data-i="' + k + '"' + (on(f) ? ' disabled' : '') + '><span><b>' + esc(f.n) + '</b><small>' + esc(f.a || f.note || '') + '</small>' + (on(f) ? '<small class="v">On ' + esc(on(f).name) + ' already.</small>' : f.hours && !add.swap && !add.idea ? '<small>' + esc(hoursText(f, day)) + '</small>' : '') + '</span><span class="plus">' + ic(on(f) ? 'check' : 'chevron-right') + '</span></button>').join('') : '<p style="margin-top:12px">Nothing by that name in ' + esc(TRIP.geo.names[add.where || day.city]) + '. Try the street address, or pin it on the map.</p>';
+  out.innerHTML = found.length ? found.map((f, k) => '<button class="pick" type="button" data-a="hit" data-i="' + k + '"' + (on(f) ? ' disabled' : '') + '><span><b>' + esc(f.n) + '</b><small>' + esc([f.a || f.note, f.seen].filter(Boolean).join(', ')) + '</small>' + (on(f) ? '<small class="v">On ' + esc(on(f).name) + ' already.</small>' : f.hours && !add.swap && !add.idea ? '<small>' + esc(hoursText(f, day)) + '</small>' : '') + '</span><span class="plus">' + ic(on(f) ? 'check' : 'chevron-right') + '</span></button>').join('') : '<p style="margin-top:12px">Nothing by that name in ' + esc(TRIP.geo.names[add.where || day.city]) + '. Try the street address, or pin it on the map.</p>';
 }
 function draftSheet(p) { draft = { id: newId('n'), n: '', k: 'see', t: null, dur: 45, min: 10, keep: 1, ...p }; drawDraft(); }
 const slotOf = d => d.slot !== undefined ? d.slot : add.i;
@@ -622,10 +631,11 @@ const anyOf = s => s.st === 'any', optionsFor = s => { const u = placed(), mine 
 const waiting = () => { const u = placed(); return S.ideas.filter(s => (s.ll || anyOf(s)) && s.st !== 'look' && !s.no && !u.has(s.id)); };
 const KEEP = ['If there is time', 'Would like', 'Must do'];
 const wishText = s => [E.span(s.dur), s.keep === 2 ? 'must do' : s.keep === 0 ? 'if there is time' : '', s.tm === 'at' ? 'booked for ' + E.clock(s.t) + (s.on ? ' ' + dayById(s.on).name : '') : s.on ? 'on ' + dayById(s.on).name : ''].filter(Boolean).join(', ');
-function planBlock() { // what to do with the list
+function planBlock(apart) { // what to do with the list
   const w = waiting().length, look = S.ideas.filter(s => s.st === 'look').length, lost = S.ideas.filter(s => !s.ll && s.st !== 'look' && !anyOf(s)).length, on = S.days.filter(d => !begun(d)).reduce((n, d) => n + free(d).length, 0), box = (h, p, b, m) => '<div class="sug" style="margin-bottom:4px">' + (h ? '<h3>' + h + '</h3>' : '') + (p ? '<p>' + p + '</p>' : '') + (b ? '<div class="rowb"' + (p ? '' : ' style="margin-top:12px"') + '>' + b + '</div>' : '') + (m ? '<p class="mute">' + m + '</p>' : '') + '</div>';
   const miss = lost ? (lost === 1 ? 'One place could not be found. Tap it below to help.' : lost + ' places could not be found. Tap them below to help.') : '';
-  if (look) return box('Finding ' + (look === 1 ? 'one more place' : look + ' more places') + '…', 'You can plan once they are all found.', '');
+  if (look && !lookOff) return box('Finding ' + (look === 1 ? 'one more place' : look + ' more places') + '…', 'You can plan once they are all found.', '');
+  if (look && !apart) return box((look === 1 ? 'One place is' : look + ' places are') + ' waiting to be looked up', (navigator.onLine === false ? 'There is no connection. I look ' + (look === 1 ? 'it' : 'them') + ' up as soon as there is one.' : 'Place search is not answering. I keep trying.') + ' Everything else works.', btn('lookagain', 'Try now', '', 'small soft')) + planBlock(true);
   if (!own()) return w ? box(w === 1 ? 'One of yours is not on a day yet' : w + ' of yours are not on a day yet', '', btn('planfill', w === 1 ? 'Fit it in' : 'Fit them in', '', 'small') + (S.alt ? '' : btn('which', 'Use a blank plan', 'data-v="own"', 'small soft')), miss) : miss ? box('', '', '', miss) : '';
   if (!w && !on) return miss ? box('', '', '', miss) : '';
   if (!w) return box('Everything is on a day', '', btn('tab', 'Open the plan', 'data-t="plan"', 'small') + btn('planall', 'Plan it all again', '', 'small soft'), miss);
@@ -635,10 +645,10 @@ function planBlock() { // what to do with the list
 function renderIdeas() {
   const el = $('#v-ideas'), top = el.scrollTop, u = placed(), old = $('#ideabox'), typed = old ? old.value : '', foc = old && document.activeElement === old, k = planKey(), peek = !!($('#given') && $('#given').open), O = own(), some = !O || S.days.some(d => free(d).length); if (k !== fitKey) { fits = new Map(); fitKey = k; }
   const row = s => { const f = fits.get(s.id), day = u.has(s.id) && dayWith(s.id), look = s.st === 'look', any = anyOf(s), none = !s.ll && !look && !any, w = O || s.keep !== 1 || s.on || s.tm === 'at' ? cap(wishText(s)) : '';
-    return '<button class="pick" type="button" data-a="idea" data-id="' + esc(s.id) + '"><span><b>' + esc(s.n) + '</b>' + (any ? '<small>Any good one. I use whichever is closest, or tap to choose.</small>' : s.note || s.a ? '<small>' + esc(s.note || s.a) + '</small>' : '') + (w && !none && !look && S.ideas.includes(s) ? '<small>' + esc(w) + '</small>' : '') + (s.guess && !day ? '<small class="v no">My best guess. Tap if it is the wrong place.</small>' : '') + (day ? '<small class="v">On ' + day.name + '</small>' : look ? '<small class="v">Looking it up…</small>' : none ? '<small class="v no">I could not find this one. Tap to help.</small>' : s.no ? '<small class="v no">You took this off the plan</small>' : some ? '<small class="v ' + (f && f.v.no || f === null ? 'no' : '') + '" data-fit="' + esc(s.id) + '">' + (f === undefined ? 'Checking where it fits…' : esc(fitText(f))) + '</small>' : '') + '</span><span class="plus">' + ic(day ? 'check' : 'chevron-right') + '</span></button>'; };
+    return '<button class="pick" type="button" data-a="idea" data-id="' + esc(s.id) + '"><span><b>' + esc(s.n) + '</b>' + (any ? '<small>Any good one. I use whichever is closest, or tap to choose.</small>' : s.note || s.a ? '<small>' + esc(s.note || s.a) + '</small>' : '') + (w && !none && !look && S.ideas.includes(s) ? '<small>' + esc(w) + '</small>' : '') + (s.guess && !day ? '<small class="v no">My best guess. Tap if it is the wrong place.</small>' : '') + (day ? '<small class="v">On ' + day.name + '</small>' : look ? lookOff ? '<small class="v no">Waiting for place search. Tap to pin it yourself.</small>' : '<small class="v">Looking it up…</small>' : none ? '<small class="v no">I could not find this one. Tap to help.</small>' : s.no ? '<small class="v no">You took this off the plan</small>' : some ? '<small class="v ' + (f && f.v.no || f === null ? 'no' : '') + '" data-fit="' + esc(s.id) + '">' + (f === undefined ? 'Checking where it fits…' : esc(fitText(f))) + '</small>' : '') + '</span><span class="plus">' + ic(day ? 'check' : 'chevron-right') + '</span></button>'; };
   const has = id => S.ideas.some(s => s.id === id) || S.cut.some(s => s.id === id), cut = S.cut.filter(s => !u.has(s.id)), more = extras().filter(s => !u.has(s.id) && !has(s.id));
   const give = s => '<button class="pick" type="button" data-a="take" data-id="' + esc(s.id) + '"><span><b>' + esc(s.n) + '</b>' + (s.note || s.a ? '<small>' + esc(s.note || s.a) + '</small>' : '') + '<small>' + E.span(s.dur) + '</small></span><span class="plus">' + ic('plus') + '</span></button>';
-  el.innerHTML = '<div class="sign"><div class="wrap"><div class="plate" style="margin-top:6px"><h1>Ideas</h1><p>' + (O ? 'Put everything you two want here. I sort it into days.' : 'Anything the two of you think of. I look each one up and find where it fits.') + '</p></div></div></div><div class="wrap"><form id="ideaform" style="padding-top:16px"><textarea id="ideabox" rows="2" placeholder="Name a place, or paste a list, one per line" aria-label="New ideas" autocomplete="off"></textarea><button class="btn big" type="submit" style="margin-top:10px">Add to the list</button><p class="mute" style="margin-top:9px;font-size:15px">Just "pizza" or "bookstore" works too, and I pick a good one on the way. Details can go after a comma, like 2 hours, must do, or Wed 8pm.</p></form>' + planBlock() +
+  el.innerHTML = '<div class="sign"><div class="wrap"><div class="plate" style="margin-top:6px"><h1>Ideas</h1><p>' + (O ? 'Put everything you two want here. I sort it into days.' : 'Anything the two of you think of. I look each one up and find where it fits.') + '</p>' + (canShare() ? '<button class="link" type="button" id="shareline" data-a="together" style="color:inherit">' + esc(shareTitle()) + '</button>' : '') + '</div></div></div><div class="wrap"><form id="ideaform" style="padding-top:16px"><textarea id="ideabox" rows="2" placeholder="Name a place, or paste a list, one per line" aria-label="New ideas" autocomplete="off"></textarea><button class="btn big" type="submit" style="margin-top:10px">Add to the list</button><p class="mute" style="margin-top:9px;font-size:15px">Just "pizza" or "bookstore" works too, and I pick a good one on the way. Details can go after a comma, like 2 hours, must do, or Wed 8pm.</p></form>' + planBlock() +
     '<div class="blk"><h2>Yours</h2>' + (S.ideas.length ? '<div style="margin-top:10px">' + S.ideas.map(row).join('') + '</div>' : '<p class="mute">' + (O ? 'Nothing yet. Type places above, or pick from the suggested plan below.' : 'Nothing yet. Add places here now and drop them into a day when you are ready.') + '</p>') + '</div>' +
     (cut.length ? '<div class="blk"><h2>Taken off the plan</h2><div style="margin-top:10px">' + cut.map(row).join('') + '</div></div>' : '') +
     (more.length ? O ? '<div class="blk"><details id="given"' + (peek ? ' open' : '') + '><summary>Pick from the suggested plan (' + more.length + ')' + ic('chevron-down') + '</summary>' + more.map(give).join('') + '</details></div>' : '<div class="blk"><h2>From me</h2><div style="margin-top:10px">' + more.map(row).join('') + '</div></div>' : '') +
@@ -652,7 +662,8 @@ const nameFor = (s, f) => f.n && (s.n.length < 3 || !/[A-Z]/.test(s.n) && sureOf
 const cleanLine = l => l.replace(/^\s*(?:[-*•–]|\d{1,2}[.)])\s*/, '').trim();
 const bareName = t => plain(t).replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').replace(/\b(the|a|of|at|and|in)\b/g, ' ').replace(new RegExp('\\b(' + Object.values(TRIP.geo.words).join('|') + ')\\b', 'g'), ' ').replace(/\s+/g, ' ').trim();
 const stem = t => bareName(t).replace(/ (shops?|stores?|bookstore|books|market|tree|lights|cafe|restaurant|bar|station|terminal|hall|pizza|pizzeria|deli|delicatessen|bagels|bakery|diner|records|steaks|tavern|saloon)$/, '');
-const known = q => { const b = stem(q); if (b.length < 3) return null; const key = t => stem(t).split(' ').sort().join(' '), w = key(q), all = [...given(), ...TRIP.ideas, ...guide()], s = all.find(s => stem(s.n) === b) || all.find(s => key(s.n) === w || (s.aka || []).some(t => key(t) === w)); if (!s) return null; const { c, aka, ...x } = s; return withHours(untimed(x)); }; // something the suggested plan already knows well
+const loose = t => stem(t).split(' ').map(w => w.length > 3 ? w.replace(/s$/, '') : w).join(' '); // a name typed without its 's still counts
+const known = q => { const b = loose(q); if (b.length < 3) return null; const key = t => loose(t).split(' ').sort().join(' '), w = key(q), all = [...given(), ...TRIP.ideas, ...guide()], s = all.find(s => loose(s.n) === b) || all.find(s => key(s.n) === w || (s.aka || []).some(t => key(t) === w)); if (!s) return null; const { c, aka, ...x } = s; return withHours(untimed(x)); }; // something the suggested plan already knows well
 /* A detail after a comma: "2 hours", "must do", "Wed 8pm", "lunch". Null when it is anything else. */
 function hint(t) {
   const o = {}; let r = ' ' + t.toLowerCase().replace(/[.!]/g, '') + ' '; const eat = (re, f) => { r = r.replace(re, (...m) => { f(m); return ' '; }); }, span = m => { o.dur = Math.max(5, Math.min(600, Math.round(m))); o.min = Math.max(5, Math.round(o.dur / 10) * 5); };
@@ -682,13 +693,14 @@ function addIdeas(text) {
   }
   save(); render(); toast([n === 1 ? 'Added to your list' : n ? n + ' places added' : '', dup].filter(Boolean).join('. ')); lookUp();
 }
-let looking = false;
+let looking = false, lookOff = false, lookT = 0, lookN = 0, lookBad = ''; // lookOff: place search is not answering, so the rest of the list waits for it
 async function lookUp() {
-  if (looking || PREVIEW) { if (PREVIEW) { S.ideas.forEach(s => { if (s.st === 'look') s.st = 'none'; }); save(); if (tab === 'ideas') renderIdeas(); } return; } looking = true;
-  try { for (;;) { const s = S.ideas.find(x => x.st === 'look'); if (!s) break; const all = Object.keys(TRIP.geo.box), cities = all.slice().sort((a, b) => new RegExp(TRIP.geo.words[b], 'i').test(s.q) - new RegExp(TRIP.geo.words[a], 'i').test(s.q)), names = new RegExp('\\b(' + Object.values(TRIP.geo.words).join('|') + ')\\b', 'gi'); let r = null; try { r = await search(s.q.replace(names, '').trim() || s.q, cities); } catch (e) { r = null; }
+  if (looking || PREVIEW) { if (PREVIEW) { S.ideas.forEach(s => { if (s.st === 'look') s.st = 'none'; }); save(); if (tab === 'ideas') renderIdeas(); } return; } looking = true; clearTimeout(lookT); const off = new Set(), dead = new Set(), redraw = () => { if (tab === 'ideas' && $('#sheet').hidden) renderIdeas(); };
+  try { for (;;) { const left = S.ideas.filter(x => x.st === 'look' && !off.has(x.id)), s = left.find(x => x.id !== lookBad) || left[0]; if (!s) break; const all = Object.keys(TRIP.geo.box), cities = all.slice().sort((a, b) => new RegExp(TRIP.geo.words[b], 'i').test(s.q) - new RegExp(TRIP.geo.words[a], 'i').test(s.q)), names = new RegExp('\\b(' + Object.values(TRIP.geo.words).join('|') + ')\\b', 'gi'); let r = null; try { r = await search(s.q.replace(names, '').trim() || s.q, cities, dead); if (!dead.size) { lookOff = false; lookN = 0; } } catch (e) { if (e.down) { if (!off.size) lookBad = s.id; off.add(s.id); continue; } } if (s.st !== 'look') continue; // found or pinned by hand meanwhile
     if (r && r.length) { const f = r[0], note = s.note; Object.assign(s, facts(f), { a: f.a, st: 'ok', guess: !sureOf(s.q, f), n: nameFor(s, f), note }, s.say || {}); if (f.n && f.n.toLowerCase() !== s.n.toLowerCase()) s.a = [f.n, f.a].filter(Boolean).join(', '); } else { s.st = 'none'; s.n = tidy(s.n); }
-    save(); if (tab === 'ideas' && $('#sheet').hidden) renderIdeas(); } } finally { looking = false; }
-  for (const s of S.ideas.filter(anyOf)) await fetchHours(optionsFor(s));
+    save(); redraw(); } } finally { looking = false; }
+  const wait = S.ideas.some(x => x.st === 'look'); if (wait !== lookOff) { lookOff = wait; redraw(); } if (wait) lookT = setTimeout(lookUp, Math.min(3e5, 3e4 * 2 ** lookN++));
+  if (!dead.size) for (const s of S.ideas.filter(anyOf)) await fetchHours(optionsFor(s));
 }
 const ideaBy = id => [...S.ideas, ...S.cut, ...extras()].find(s => s.id === id);
 function ideaSheet(id) {
@@ -734,6 +746,7 @@ async function planRun(all) {
     for (const d of z.days) dayById(d.id).stops = d.stops; toList(z.left.filter(s => !s.fresh).map(s => s.any ? s.any[0] : s));
     const on = z.days.flatMap(d => d.stops), used = new Set(); for (const g of items) { if (!g.any || z.left.includes(g)) continue; const c = on.find(x => x.cat === g.cat && !used.has(x.id) && g.any.some(o => o.id === x.id)); if (!c) continue; used.add(c.id); const i = S.ideas.findIndex(x => x.id === g.ref), { auto, ...x } = clone(c); if (x.tm !== 'at') { x.t = null; delete x.tm; } if (i >= 0) S.ideas[i] = { ...x, st: 'ok' }; }
   }, { quiet: true });
+  if (linked()) { const u = placed(); noteMine({ whole: S.which, gone: S.ideas.filter(s => !u.has(s.id)).map(s => s.id) }); }
   const left = []; for (const s of z.left) { await sleep(0); if (me !== job) return; left.push({ id: s.id, n: s.n, why: s.any ? 'None of them fit around the rest.' : fitText(fitOf(s)) }); }
   closeSheet(); planDone({ days: z.days.map(d => d.id).sort((a, b) => S.days.findIndex(d => d.id === a) - S.days.findIndex(d => d.id === b)), left, all: items.length }); topUp();
 }
@@ -994,6 +1007,92 @@ async function shareDay(dayId) {
   v.innerHTML = '<div class="top">' + backBtn('unview') + '<span>' + esc(day.name) + '</span></div><div class="c" style="overflow:auto;place-items:start center;-webkit-overflow-scrolling:touch"><img alt="' + esc(day.name) + ' as a strip of stops" src="' + shown.u + '" style="max-height:none;width:100%"></div><div class="rowb" style="padding-top:10px">' + btn('doshare', ic('share') + 'Save or send it', '', 'small') + '</div>'; v.hidden = false;
 }
 
+/* ---------- TWO PHONES, ONE PLAN ---------- */
+/* Off until somebody turns it on and says whose phone this is. After that every change goes to the other phone and theirs comes here. How two sets of changes become one is in share.js. */
+let SH = null, net = null, shKeys = null, shVals = null, inbox = {}, shSt = { open: 0, read: 0, stored: 0 }, waiting4 = null, capT = 0, tellT = 0, inT = 0, sleptAt = 0, noteId = '', baseV = null, pairing = 0;
+const canShare = () => HOSTED && !!TRIP.share && !!window.Share && !!window.LIB && 'WebSocket' in window, linked = () => !!(SH && SH.on), saveSH = () => store.set('lz.sh', SH);
+const world = s => ({ ideas: s.ideas, todo: s.todo || {}, pace: s.set ? s.set.pace : 20, mine: s.which === 'own' ? s.alt : s, own: s.which === 'own' ? s : s.alt });
+const baseVals = () => baseV || (baseV = Share.flat({ ideas: [], todo: {}, pace: 20, mine: suggested(), own: null }, {})), planVals = () => shVals = Share.flat(world(S), shVals || baseVals());
+const others2 = () => Object.values((SH && SH.who) || {}).filter(x => x.n !== SH.name).sort((a, b) => b.t - a.t), partner = () => (others2()[0] || {}).n || (TRIP.who || []).find(n => !SH || n !== SH.name) || 'the other phone';
+function putVals(s, V) { // cells back into a plan
+  if (V['own|X'] && !world(s).own) s.alt = blank(); const w = world(s), n = Share.build(w, V); s.ideas = n.ideas; for (const p of ['mine', 'own']) if (w[p]) Object.assign(w[p], n[p]); return n;
+}
+/* What changed on this phone since last time. */
+function noteMine(o) { clearTimeout(capT); if (!linked() || sim) return 0; const n = Share.capture(SH, planVals(), baseVals(), SH.dev, o); if (n) { SH.dirty = 1; saveSH(); tellSoon(); } return n; }
+const noteSoon = () => { if (!linked() || sim) return; clearTimeout(capT); capT = setTimeout(noteMine, 200); }, tellSoon = ms => { clearTimeout(tellT); tellT = setTimeout(tell, ms == null ? 600 : ms); };
+async function tell() {
+  clearTimeout(tellT); if (!linked() || !shKeys || !net) return; const last = TRIP.days[TRIP.days.length - 1], stamp = SH.t, at = Math.max(Math.floor(Date.now() / 1000), (SH.sent || 0) + 1); SH.sent = at;
+  const n = Share.note(shKeys, SH.dev, await Share.pack({ v: 1, n: SH.name, w: S.which, c: Share.mine(SH.c) }, shKeys), at, Math.floor(Date.parse(last.date + 'T00:00Z') / 1000) + 45 * 86400); if (at !== SH.sent) return;
+  noteId = n.id; SH.wait = stamp; saveSH(); net.send(n);
+}
+async function heard(dev, n) { let doc; try { doc = await Share.unpack(n.content, shKeys); } catch (e) { return; } if (!doc || doc.v !== 1 || !doc.c) return; doc.at = n.created_at; if (inbox[dev] && inbox[dev].at > doc.at) return; inbox[dev] = doc; if (linked()) takeIn(); }
+// Never while a sheet is open or somebody is typing or dragging: it waits its turn.
+let typedAt = 0; addEventListener('input', () => { typedAt = Date.now(); }, true); addEventListener('focusin', () => { typedAt = Date.now(); }, true);
+const busyField = () => { const f = document.activeElement; return !!f && /^(INPUT|TEXTAREA)$/.test(f.tagName) && (f.id !== 'ideabox' || Date.now() - typedAt < (f.value.trim() ? 20000 : 2500)); };
+const calm = () => !sim && !pinning && !pressing && !$('.drag') && $('#viewer').hidden && ($('#sheet').hidden || sheetKey === 'together') && !busyField();
+function takeIn() {
+  clearTimeout(inT); if (!linked() || !Object.keys(inbox).length) return; if (!calm()) { inT = setTimeout(takeIn, 700); return; }
+  noteMine(); const got = inbox, ch = []; inbox = {};
+  for (const dev in got) { SH.who[dev] = { n: got[dev].n, at: got[dev].at, t: Object.values(got[dev].c).reduce((m, c) => c[1] === dev ? Math.max(m, c[0]) : m, 0) }; ch.push(...Share.merge(SH, got[dev].c)); }
+  if (!ch.length) { saveSH(); return shareLine(); }
+  movedBase = runs(); undo = undo.slice(-12).map(u => { const o = JSON.parse(u), V = Share.flat(world(o), shVals); for (const c of ch) if (!/^(T\||P$)/.test(c.k)) { if (c.is === undefined) delete V[c.k]; else V[c.k] = c.is; } putVals(o, V); return JSON.stringify(o); }); // Undo takes back your own step, not theirs
+  fromCells(); saveSH(); const after = runs(); moved = {}; movedAt = Date.now(); movedWho = (SH.who[ch[ch.length - 1].by] || {}).n || 'the other phone'; series = ''; for (const d of S.days) { const m = movedBase[d.id] && E.moved(movedBase[d.id], after[d.id]); if (m && Object.keys(m).length) moved[d.id] = m; }
+  if (nav && nav.id && !stopById(nav.id)) { stopWalk(); nav = null; } render(); shareLine(); sayChanges(ch); lookUp();
+}
+function fromCells() {
+  const V = Share.alive(SH.c), n = putVals(S, V), m = world(S).mine; S.todo = n.todo; if (S.set.pace !== n.pace) { S.set.pace = n.pace; E.setPace(n.pace); } shVals = V;
+  for (const d of m.days) if (m.newer[d.id] && hash(d) === m.newer[d.id]) { m.base[d.id] = m.newer[d.id]; delete m.newer[d.id]; } if (!store.set('lz.s', S)) toast('This phone is out of space for the app. The last change may not be kept.');
+}
+/* One line on what the other person did: who, what, and which day. */
+function sayChanges(ch) {
+  const by = ch[ch.length - 1].by, who = (SH.who[by] || {}).n || 'The other phone', w = S.which, day = c => (dayById(c.d) || {}).name, bits = [], here = ch.filter(c => !c.k.startsWith(w === 'own' ? 'mine|' : 'own|')), st = here.filter(c => c.k.startsWith(w + '|S|')), id = here.filter(c => c.k.startsWith('I|')); let go = null;
+  for (const c of st) { const d = c.is || c.was, n = d.s.n; if (c.is) go = c.is.d; bits.push(!c.was ? 'added ' + n + ' to ' + day(c.is) : !c.is ? id.some(x => x.is && !x.was && x.k.endsWith('|' + d.s.id)) ? 'moved ' + n + ' from ' + day(c.was) + ' to the list' : 'took ' + n + ' off ' + day(c.was) : c.was.d !== c.is.d ? 'moved ' + n + ' to ' + day(c.is) : 'changed ' + n + ' on ' + day(c.is)); }
+  for (const c of id) if (!c.was || !c.is) { const n = (c.is || c.was).s; if (!st.some(x => x.k.endsWith('|' + n.id))) bits.push(c.is ? 'added ' + n.n + ' to the list' : 'took ' + n.n + ' off the list'); }
+  if (!here.length) return toast(who + ' changed something in ' + (w === 'own' ? 'the suggested plan' : 'your own plan'), 'Go there', () => { const c = ch.filter(c => c.k.includes('|S|')).pop(); if (c) planDay = (c.is || c.was).d; tab = 'plan'; A.which({ dataset: { v: w === 'own' ? 'mine' : 'own' } }); });
+  const ds = [...new Set(st.map(c => (c.is || c.was).d))], text = bits.length && bits.length < 3 ? bits.join(' and ') : st.length > 2 && ds.length === 1 && !id.length ? 'changed ' + (dayById(ds[0]) || {}).name : st.length > 2 && st.every(c => c.t === st[0].t) ? 'planned the days' : bits.length ? 'made ' + bits.length + ' changes' : id.length ? 'changed the list' : 'changed the plan', at = go ? tab === 'plan' && planDay === go ? null : () => { planDay = go; tab = 'plan'; render(); $('#v-plan').scrollTop = 0; } : tab !== 'ideas' && id.length ? () => { tab = 'ideas'; render(); } : null;
+  toast(who + ' ' + text, at ? 'Show' : '', at);
+}
+/* Getting connected, and staying so. */
+async function netUp() {
+  if (!shKeys) shKeys = await Share.keys(TRIP.share); if (net) net.stop();
+  net = Share.net({ pk: shKeys.pk, dev: SH.dev, relays: TRIP.relays, since: () => { const l = linked() ? Object.values(SH.who).map(x => x.at || 0) : []; return l.length ? Math.min(...l) + 1 : 0; }, onNote: heard, onState: st => { shSt = st; if (linked() && st.stored && st.note === noteId && SH.dirty && SH.wait === SH.t) { SH.dirty = 0; saveSH(); } if (waiting4) waiting4(); shareLine(); } }); net.start();
+}
+async function shareStart() { // at every start, once it has been turned on
+  if (!canShare()) return; SH = store.get('lz.sh'); if (!linked()) { SH = null; return; } noteMine(); try { await netUp(); if (SH.dirty || Date.now() / 1000 - SH.sent > 43200) tell(); } catch (e) { net = null; }
+}
+const shareWake = () => { if (!linked() || !net) return; net.again(); if (SH.dirty) tellSoon(300); };
+const ago = t => { const m = Math.round((Date.now() - t) / 6e4); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : plural(Math.round(m / 1440), 'day') + ' ago'; };
+const shareSay = () => { const o = others2().find(x => x.t > 1e12 + 5), l = others2().length; return !l ? 'Waiting for ' + partner() + ' to join.' : !shSt.open ? 'No connection. Changes go over when there is one.' : SH.dirty ? 'Sending your changes…' : o ? 'Up to date. Last change from ' + o.n + ' ' + ago(o.t) + '.' : 'Up to date.'; };
+const shareTitle = () => !linked() ? 'Plan together on two phones' : others2().length ? 'Shared with ' + partner() : 'Waiting for ' + partner() + ' to join';
+let togSig = ''; const togetherSig = () => linked() ? [others2().length, shareSay(), !!shSt.open, SH.dirty].join('|') : 'off'; // draw the open sheet again only when it would say something new, so a tap is never lost
+function shareLine() { const e = $('#shareline'); if (e) e.textContent = shareTitle(); const p = $('#sharesay'), sig = togetherSig(); if (sheetKey === 'together' && !$('#sheet').hidden && !pairing && sig !== togSig) { if (pressing) setTimeout(shareLine, 200); else together(); } if (p && linked()) p.textContent = shareSay(); }
+/* The sheet: who is this, looking, choose, and how it is going. */
+const shareFine = () => '<p class="mute" style="margin-top:16px;font-size:15px">Photos, lines and confirmation codes stay on the phone they were put into. The plan travels scrambled through a few free public servers, and nobody can read it without your passcode.</p>';
+function together(first) {
+  togSig = togetherSig(); if (linked()) { const l = others2().length, p = partner();
+    return sheet('<p style="margin-top:4px">' + (l ? 'You two are on the same plan. Whatever either of you adds, moves or takes off shows up on both phones.' : 'This phone is ready. Now ' + esc(p) + ' opens the same address, types the same passcode and picks a name.') + '</p><p class="mute" style="margin-top:10px">' + esc(l ? shareSay() : shSt.open ? SH.dirty ? 'Sending your plan…' : 'Your plan is ready to be picked up.' : 'No connection right now. It goes out when there is one.') + '</p><div class="rowb" style="margin-top:16px">' + (l ? btn('close', 'Done') : btn('sendlink', ic('share') + 'Send ' + esc(p) + ' the link')) + (l ? btn('sendlink', 'Send the link again', '', 'soft') : btn('close', 'Done', '', 'soft')) + '</div>' + (Object.values(SH.who).some(x => x.n === SH.name && x.at * 1000 > SH.from + 2000) ? '<p style="margin-top:14px">Another phone also goes by ' + esc(SH.name) + '. Stop sharing on one of them and pick the other name.</p>' : '') + shareFine() + '<div style="margin-top:14px">' + btn('unshare', 'Stop sharing on this phone', '', 'small line') + '</div>', 'Plan together', 'together', () => together()); }
+  sheet('<p style="margin-top:4px">' + (first ? 'You can both change this plan. Whatever one of you adds, moves or takes off shows up on the other phone.' : 'Turn this on on both phones. Whatever one of you adds, moves or takes off shows up on the other.') + '</p><label class="f">Who is holding this phone?</label><div class="rowb">' + (TRIP.who || []).map(n => btn('iam', esc(n), 'data-v="' + esc(n) + '"')).join('') + '</div>' + (first ? '<div style="margin-top:10px">' + btn('close', 'Not now', '', 'soft') + '</div>' : '') + shareFine(), 'Plan together', 'together', () => together(first));
+}
+async function pairUp(name) {
+  const me = ++pairing, off = () => { pairing = 0; waiting4 = null; if (net) net.stop(); net = null; SH = null; }, gone = () => me !== pairing || sheetKey !== 'together';
+  SH = { on: false, dev: Math.random().toString(36).slice(2, 10), name, c: {}, t: 0, who: {}, sent: 0, dirty: 0, from: Date.now() }; inbox = {}; shVals = null; sheet('<p style="margin-top:4px" aria-live="polite">Looking for the other phone\'s plan…</p><div class="bar" style="margin-top:14px"><i style="width:60%"></i></div>', 'Plan together', 'together');
+  try { await netUp(); } catch (e) { off(); return sheet('<p style="margin-top:4px">This browser is too old to share a plan. Update the phone and try again.</p>', 'Plan together', 'together', () => together()); }
+  const t0 = Date.now(); let found = 0; await new Promise(ok => { const look = () => { const n = Object.keys(inbox).length, t = Date.now() - t0, a = net ? net.answered : 0; if (n && !found) found = t; if (gone() || n && (a >= 3 || t - found > 1500) || !n && (a === net.tried || a >= 3 && t > 2500 || a && t > 6000 || t > 11000)) { clearInterval(iv); waiting4 = null; ok(); } }, iv = setInterval(look, 200); waiting4 = look; });
+  if (gone()) return off();
+  if (!net.answered) { off(); return sheet('<p style="margin-top:4px">I could not get through. Check your connection and try again.</p><div class="rowb" style="margin-top:16px">' + btn('iam', 'Try again', 'data-v="' + esc(name) + '"') + btn('close', 'Not now', '', 'soft') + '</div>', 'Plan together', 'together', () => together()); }
+  await sleep(150); pairing = 0; for (const d in inbox) if (!Object.keys(inbox[d].c).length) { SH.who[d] = { n: inbox[d].n, at: inbox[d].at, t: 0 }; delete inbox[d]; }
+  if (!Object.keys(inbox).length) return joinIn(true);
+  const n = Share.capture({ c: {}, t: 0 }, Share.flat(world(S), baseVals()), baseVals(), SH.dev), from = (Object.values(inbox).find(d => d.n !== name) || {}).n; if (!n) return joinIn(false);
+  pairing = me; sheet('<p style="margin-top:4px">' + (from ? esc(from) + ' is already sharing a plan' : 'There is a shared plan already') + ', and this phone has changes of its own.</p><div class="rowb" style="margin-top:16px">' + btn('joinboth', 'Put both together') + btn('jointheirs', 'Use the shared plan', '', 'soft') + '</div><p class="mute" style="margin-top:12px;font-size:15px">Together keeps everything. Where you both changed the same stop, the shared one stays. Using the shared plan drops what was changed on this phone.</p>', 'Plan together', 'together', () => together());
+}
+function joinIn(keep) { // keep: what was already changed on this phone goes in too, underneath whatever the shared plan says
+  if (!SH) return together(); pairing = 0; const docs = Object.values(inbox).sort((a, b) => b.at - a.at); if (!keep) { const { prog, codes, j, set } = S; S = { ...fresh(), prog, codes, j, set }; }
+  undo = []; moved = {}; shVals = null; SH.on = true; noteMine(docs.length ? { low: 1 } : {}); for (const d in inbox) { SH.who[d] = { n: inbox[d].n, at: inbox[d].at, t: Object.values(inbox[d].c).reduce((m, c) => c[1] === d ? Math.max(m, c[0]) : m, 0) }; Share.merge(SH, inbox[d].c); } inbox = {}; fromCells();
+  if (docs[0] && docs[0].w !== S.which && (docs[0].w !== 'own' || S.alt)) { usePlan(docs[0].w); save(); } SH.dirty = 1; saveSH(); tell(); render(); together(); lookUp();
+}
+function unshare() { if (net && shKeys && SH) { const n = net, at = (SH.sent || 0) + 1; Share.pack({ v: 1, n: SH.name, w: 'mine', c: Share.mine(SH.c) }, shKeys).then(c => n.send(Share.note(shKeys, SH ? SH.dev : 'x', c, Math.max(at, Math.floor(Date.now() / 1000))))).catch(() => {}).then(() => setTimeout(() => n.stop(), 1500)); } net = null; store.del('lz.sh'); SH = null; shVals = null; inbox = {}; closeSheet(); render(); toast('This phone keeps its own copy from here on'); }
+async function sendLink() { const url = location.origin + location.pathname, text = 'Our trip plan. Open this on your phone and type the passcode I give you.'; try { if (navigator.share) return await navigator.share({ title: 'Trip liaison', text, url }); } catch (e) { if (e && e.name === 'AbortError') return; } try { await navigator.clipboard.writeText(url); toast('The link is copied. Paste it into a message.'); } catch (e) { sheet('<p style="margin-top:4px;word-break:break-all">' + esc(url) + '</p>', 'The link'); } }
+
 /* ---------- BOOKINGS AND SETTINGS ---------- */
 function bookingOf(b) { // follow the plan if a ticket was changed there
   const s = b.stop && stopById(b.stop), o = b.stop && TRIP.days.flatMap(d => d.stops).find(x => x.id === b.stop); if (!s || s.t === o.t && s.dur === o.dur) return b; return { ...b, n: s.n.replace(/ to .*$/, ''), a: [b.a[0], E.clock(s.t)], b: [b.b[0], E.clock(s.t + s.dur)] };
@@ -1001,12 +1100,13 @@ function bookingOf(b) { // follow the plan if a ticket was changed there
 function renderTrip() {
   const el = $('#v-trip'), top = el.scrollTop, act = document.activeElement; if (act && el.contains(act) && /INPUT|TEXTAREA/.test(act.tagName)) return;
   el.innerHTML = '<div class="sign stick"><div class="wrap">' + backBtn('tab', 'data-t="' + tripBack + '"') + '</div></div><div class="sign" style="padding-top:0"><div class="wrap"><div class="plate"><h1>Bookings</h1></div></div></div><div class="wrap">' + TRIP.bookings.map(bookingOf).map(b => '<div class="tk"><div class="h"><span>' + ic(kIcon[b.k]) + esc(b.n) + '</span><span>' + esc(b.when) + '</span></div><div class="ab"><div><small>' + esc(b.a[0]) + '</small><b>' + esc(b.a[1]) + '</b></div><div><small>' + esc(b.b[0]) + '</small><b>' + esc(b.b[1]) + '</b></div></div><ul>' + b.rows.map(r => '<li>' + esc(r) + '</li>').join('') + (b.tel ? '<li><a class="link" style="color:inherit" href="tel:+1' + b.tel.replace(/\D/g, '') + '">Call ' + esc(b.tel) + '</a></li>' : '') + '</ul><div class="code"><label class="f" for="c-' + b.code + '">Confirmation code</label><input id="c-' + b.code + '" type="text" data-c="code" data-id="' + b.code + '" autocomplete="off" autocapitalize="characters" placeholder="Stays on this phone" value="' + esc(S.codes[b.code] || '') + '"></div></div>').join('') +
+    (canShare() ? '<div class="blk"><h2>Plan together</h2><p class="mute" id="sharesay">' + esc(linked() ? shareSay() : 'Turn it on on two phones and whatever one of you changes shows up on the other.') + '</p>' + btn('together', linked() ? 'See how it is going' : 'Set it up', 'style="margin-top:12px"', 'small soft') + '</div>' : '') +
     '<div class="blk"><h2>Before you go</h2><div style="margin-top:12px">' + todoHTML() + '</div></div>' +
     '<div class="blk"><h2>Practice a day</h2><p class="mute">Run any day with a pretend clock and location. Your real plan is not touched.</p>' + btn('rehearse', 'Practice', 'style="margin-top:12px"', 'small soft') + '</div>' +
     '<div class="blk"><h2>How fast you two walk</h2><p class="mute">Changes every walking time in the plan.</p><div style="margin-top:12px">' + chipset([25, 20, 17], S.set.pace, 'pace', v => ({ 25: 'Easy', 20: 'Normal', 17: 'Quick' })[v]) + '</div></div>' +
     (HOSTED ? '<div class="blk"><h2>Without a signal</h2><p class="mute" id="saved">' + esc(savedText(needWalks().length)) + '</p></div>' : '') +
-    '<div class="blk"><h2>Backup</h2><p class="mute">Everything you change lives on this phone. Copy a backup into a note now and then. Photos are not in it, so save each day as a picture from Journal.</p><div class="rowb" style="margin-top:12px">' + btn('backup', 'Copy a backup', '', 'small soft') + btn('restore', 'Bring one in', '', 'small soft') + '</div></div>' +
-    '<div class="blk"><h2>What leaves your phone</h2><p class="mute">' + (PREVIEW ? 'Nothing. This is the try-out copy.' : 'The start and end of a walk go to a free OpenStreetMap routing server, and place names you look up go to its search. The map loads pictures of the area on screen. Train times come from the MTA. Your plan, codes, photos and lines stay here.') + '</p></div>' +
+    '<div class="blk"><h2>Backup</h2><p class="mute">' + (linked() ? 'Your plan is on this phone and the one you share with.' : 'Everything you change lives on this phone.') + ' Copy a backup into a note now and then. Photos are not in it, so save each day as a picture from Journal.</p><div class="rowb" style="margin-top:12px">' + btn('backup', 'Copy a backup', '', 'small soft') + btn('restore', 'Bring one in', '', 'small soft') + '</div></div>' +
+    '<div class="blk"><h2>What leaves your phone</h2><p class="mute">' + (PREVIEW ? 'Nothing. This is the try-out copy.' : 'The start and end of a walk go to a free OpenStreetMap routing server. Places you look up go to its search, and in New York to the city\'s own restaurant list. The map loads pictures of the area on screen. Train times come from the MTA and the forecast from Open-Meteo. ' + (linked() ? 'While you share, a scrambled copy of the plan and the list goes to the other phone through a few free public servers that cannot read it. Codes, photos and lines stay here.' : 'Your plan, codes, photos and lines stay here.')) + '</p></div>' +
     '<div class="blk"><div class="rowb">' + btn('resetall', own() ? 'Clear our own plan' : 'Put back the original plan', '', 'small soft') + (HOSTED ? btn('tab', 'Test this phone', 'data-t="check"', 'small soft') + btn('asklock', 'Lock this phone', '', 'small soft') : '') + '</div></div></div>'; el.scrollTop = top;
 }
 let tripBack = 'today';
@@ -1017,7 +1117,7 @@ const checkList = () => {
   return [['Map pictures', () => new Promise((ok, no) => { const i = new Image(), t = setTimeout(no, 12000); i.onload = () => { clearTimeout(t); ok(); }; i.onerror = no; i.src = 'https://tile.openstreetmap.org/15/' + x + '/' + y + '.png'; })],
     ['Walking directions', () => osrm('routed-foot/route/v1/foot/' + llq(c) + ';' + llq([c[0] + .004, c[1] + .002]) + '?overview=false')], ['Place search', async () => { if (!(await nomi('library', city)).length) throw 0; }],
     ['Weather', () => V.get('https://api.open-meteo.com/v1/forecast?latitude=' + c[0] + '&longitude=' + c[1] + '&daily=temperature_2m_max&forecast_days=1', 'json')], ['Live subway trains', () => V.ping()], ['Subway stairs', () => V.stairs()], ...Object.values((TRIP.guide || {}).live || {}).map(g => ['Open restaurants', () => V.get(g.url + '?$limit=1&$select=dba', 'json').then(x => x.length || Promise.reject())]),
-    ['Photo storage', async () => { if (!J.ok()) throw 0; await J.all(); }], ['Opening without a signal', async () => { if (!navigator.serviceWorker || !navigator.serviceWorker.controller) throw 0; }]];
+    ...(canShare() ? [['Sharing between phones', () => Share.reach(2)]] : []), ['Photo storage', async () => { if (!J.ok()) throw 0; await J.all(); }], ['Opening without a signal', async () => { if (!navigator.serviceWorker || !navigator.serviceWorker.controller) throw 0; }]];
 };
 async function runChecks() { if (checking) return; checking = true; const l = checkList(); checks = l.map(x => ({ n: x[0], st: 0 })); renderCheck(); for (let i = 0; i < l.length; i++) { try { await l[i][1](); checks[i].st = 1; } catch (e) { checks[i].st = 2; } if (tab === 'check') renderCheck(); } checking = false; if (tab === 'check') renderCheck(); }
 function renderCheck() {
@@ -1031,7 +1131,7 @@ function restore(t) { try { const o = JSON.parse(decodeURIComponent(escape(atob(
 function startSim() { const d = dayOf(now().date) || dayById(planDay) || S.days[0]; undo = []; moved = {}; sim = { date: d.date, min: 600, prog: {}, keep: JSON.stringify({ ...JSON.parse(snap()), j: S.j }), ll: null }; nav = null; tab = 'today'; simDay(d.stops[0] && d.stops[0].k === 'plane' ? 15 * 60 + 30 : hardStart(d) ? null : Math.max(540, d.go - 50)); render(); }
 function simDay(t) { const d = dayOf(sim.date), r = E.run(d, TRIP); sim.min = t || r.rows[Math.min(1, r.rows.length - 1)].start + 5; sim.prog = {}; live(d); simPlace(); lastNudge = 'x'; }
 function simPlace() { const d = dayOf(sim.date), p = sim.prog[sim.date], id = p && (p.at ? p.at.id : p.last), s = d.stops.find(x => x.id === id); sim.ll = s ? (p.at ? s.ll : s.out || s.ll) : d.start.ll; compass = null; }
-function endSim() { stopWalk(); Object.assign(S, JSON.parse(sim.keep)); sim = null; nav = null; undo = []; moved = {}; compass = null; if (meM) { meM.remove(); meM = null; } tab = 'today'; render(); toast('Practice over. Your real plan is unchanged.'); }
+function endSim() { stopWalk(); Object.assign(S, JSON.parse(sim.keep)); sim = null; nav = null; undo = []; moved = {}; compass = null; if (meM) { meM.remove(); meM = null; } tab = 'today'; render(); toast('Practice over. Your real plan is unchanged.'); noteSoon(); }
 function simBar(light) {
   const el = $('#simbar'); el.hidden = !sim; if (!sim) return; const m = Math.round(sim.min); if (light && el.firstChild) { el.querySelector('output').textContent = E.clock(m); el.querySelector('input').value = m; return; }
   el.innerHTML = '<div class="t"><span>Practice <select data-c="simday" aria-label="Day to practice">' + S.days.map(d => '<option value="' + d.date + '"' + (d.date === sim.date ? ' selected' : '') + '>' + d.name + '</option>').join('') + '</select></span><output>' + E.clock(m) + '</output><button type="button" data-a="endsim">Stop</button></div><input id="simt" type="range" min="420" max="1430" step="5" value="' + m + '" data-c="simt" aria-label="Pretend time">';
@@ -1077,6 +1177,7 @@ const A = {
   addhere: () => { const h = here(); if (h) draftSheet({ n: '', ll: h.ll.map(x => +x.toFixed(5)) }); else { startGPS(true); toast(PREVIEW ? 'Location works in the real app, not in this copy.' : 'Waiting for your location. Try again in a few seconds.'); } },
   addpin: () => { const back = pinFrom(); closeSheet(); nav = null; pinning = { d: add.d, i: add.i, back }; tab = 'go'; render(); map.setView(TRIP.wx[dayById(add.d).city], 13); },
   addtime: () => { const d = dayById(add.d), i = add.i == null ? d.stops.length : add.i, prev = i ? d.stops[i - 1] : d.start; draftSheet({ n: 'Free time', k: 'wander', ll: prev.out || prev.ll }); }, nopin: unpin,
+  together: () => together(), iam: b => pairUp(b.dataset.v), joinboth: () => joinIn(true), jointheirs: () => joinIn(false), unshare: () => unshare(), sendlink: () => sendLink(),
   which: b => { const w = b.dataset.v; if (w === S.which) return; if (w === 'own' && !S.alt) return A.askblank(); mutate(w === 'own' ? 'This is your own plan' : 'This is the suggested plan', () => usePlan(w), { quiet: true }); topUp(); },
   askblank: () => sheet('<p style="margin-top:4px">It keeps your flights, hotels and train, and nothing else. You two put everything you want on one list, and I sort it into days.</p><p style="margin-top:10px">The suggested plan stays saved. You can switch between the two whenever you like.</p><div class="rowb" style="margin-top:18px">' + btn('goblank', 'Start with a blank plan') + btn('close', 'Not now', '', 'soft') + '</div>', 'Start with a blank plan?', 'blank', () => A.askblank()),
   goblank: () => { closeSheet(); tab = 'ideas'; mutate('Your blank plan is ready. Put everything you want here.', () => usePlan('own'), { quiet: true }); $('#v-ideas').scrollTop = 0; },
@@ -1087,7 +1188,7 @@ const A = {
   take: b => { const id = b.dataset.id, i = S.ideas.find(x => x.id === id), s = ideaBy(id); if (!s) return; if (i) delete i.no; else { S.ideas.push({ ...untimed(s), st: 'ok' }); S.cut = S.cut.filter(c => c.id !== id); } save(); if (!$('#sheet').hidden) closeSheet(); render(); toast(s.n + ' is on your list'); },
   idur: b => wish(b.dataset.id, s => { s.dur = +b.dataset.v; s.min = Math.max(5, Math.round(s.dur / 10) * 5); }), ikeep: b => wish(b.dataset.id, s => { s.keep = +b.dataset.v; }), ikind: b => wish(b.dataset.id, s => { s.k = b.dataset.v; s.say = { ...(s.say || {}), k: s.k }; }),
   ion: b => wish(b.dataset.id, s => { if (b.dataset.v) s.on = b.dataset.v; else delete s.on; }), itm: b => wish(b.dataset.id, s => { if (b.dataset.v) { s.tm = 'at'; if (s.t == null) s.t = 1140; } else { delete s.tm; s.t = null; } }),
-  idea: b => ideaSheet(b.dataset.id), put: b => { const s = ideaBy(b.dataset.id), d = dayById(b.dataset.d); add = { d: d.id, i: null }; tab = 'plan'; insertStop(s, verdict(d, s)); }, idel: b => { const id = b.dataset.id; closeSheet(); mutate('Idea deleted', () => { S.ideas = S.ideas.filter(s => s.id !== id); }); }, ideapin: b => { const id = b.dataset.id, back = pinFrom(); closeSheet(); nav = null; pinning = { idea: id, back }; tab = 'go'; render(); map.setView(TRIP.wx[TRIP.days[0].city], 12); },
+  idea: b => ideaSheet(b.dataset.id), lookagain: () => { lookOff = false; lookN = 0; renderIdeas(); lookUp(); }, put: b => { const s = ideaBy(b.dataset.id), d = dayById(b.dataset.d); add = { d: d.id, i: null }; tab = 'plan'; insertStop(s, verdict(d, s)); }, idel: b => { const id = b.dataset.id; closeSheet(); mutate('Idea deleted', () => { S.ideas = S.ideas.filter(s => s.id !== id); }); }, ideapin: b => { const id = b.dataset.id, back = pinFrom(); closeSheet(); nav = null; pinning = { idea: id, back }; tab = 'go'; render(); map.setView(TRIP.wx[TRIP.days[0].city], 12); },
   replace: b => replaceSheet(b.dataset.id),
   swappin: b => { const id = b.dataset.id, s = stopById(id), back = pinFrom(); closeSheet(); nav = null; pinning = { swap: id, back }; tab = 'go'; render(); map.setView(s.ll, 15); },
   way: b => setWay(b.dataset.d, b.dataset.id, b.dataset.v), avoid: b => avoid(b.dataset.d, b.dataset.id, b.dataset.v.split(',')), ownset: b => { const m = Math.round(+$('#ownm').value); if (m > 0 && m <= 600) setWay(b.dataset.d, b.dataset.id, 'own', m); else toast('Put in the minutes first.'); },
@@ -1184,12 +1285,12 @@ const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0)), norm = s => s.t
 async function openTrip(raw) { const k = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']), p = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(window.SEALED.iv) }, k, b64(window.SEALED.d)); return JSON.parse(new TextDecoder().decode(p)); }
 async function derive(pass) { const m = await crypto.subtle.importKey('raw', new TextEncoder().encode(norm(pass)), 'PBKDF2', false, ['deriveBits']); return new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: b64(window.SEALED.s), iterations: window.SEALED.n }, m, 256)); }
 async function start(t) {
-  TRIP = t; E.setGeo(t.geo); X.load(t.transit); X.paths(t.paths); RT = store.get('lz.rt2') || {}; const s = store.get('lz.s'); S = s && s.days && s.v === 2 ? adopt({ ...fresh(), ...s, set: { ...fresh().set, ...s.set } }) : fresh(); E.setPace(S.set.pace); save();
+  TRIP = t; E.setGeo(t.geo); X.load(t.transit); X.paths(t.paths); RT = store.get('lz.rt2') || {}; const s = store.get('lz.s'); S = s && s.days && s.v === 2 ? adopt({ ...fresh(), ...s, set: { ...fresh().set, ...s.set } }) : fresh(); E.setPace(S.set.pace); const first = !s; save();
   try { photos = J.ok() ? await J.all() : []; } catch (e) { photos = []; }
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-  $('#lock').hidden = true; $('#app').hidden = false; render(); weather(); notices(); stairs().then(() => sleep(2500)).then(topUp); lookUp();
+  $('#lock').hidden = true; $('#app').hidden = false; render(); weather(); notices(); stairs().then(() => sleep(2500)).then(topUp); lookUp(); shareStart(); if (first && canShare() && (TRIP.who || []).length) together(true);
   setInterval(() => { if (document.hidden) return; const quiet = $('#sheet').hidden && !$('.drag') && $('#viewer').hidden && !pressing; if (quiet && tab === 'today') renderToday(); else if (quiet && tab === 'plan') renderPlan(); if (tab === 'go' && nav && curSeg() && curSeg().r) { loadTrains(curSeg()); goPanel(); } }, 15000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) { if ($('#sheet').hidden && tab !== 'trip' && $('#viewer').hidden) render(); weather(); notices(); topUp(); } }); addEventListener('online', () => { lookUp(); topUp(); notices(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { sleptAt = Date.now(); if (linked()) { noteMine(); if (SH.dirty) tell(); } } else if (sleptAt && Date.now() - sleptAt > 8000) shareWake(); if (!document.hidden) { if ($('#sheet').hidden && tab !== 'trip' && $('#viewer').hidden) render(); weather(); notices(); topUp(); lookUp(); } }); addEventListener('online', () => { lookUp(); topUp(); notices(); shareWake(); });
   if (HOSTED && dayOf(nyNow().date) && navigator.permissions && navigator.permissions.query) navigator.permissions.query({ name: 'geolocation' }).then(p => p.state === 'granted' && startGPS()).catch(() => {});
 }
 window.liaison = { get state() { return S; }, get sim() { return sim; }, get nav() { return nav; }, get trip() { return TRIP; }, setPos: (la, lo) => { pos = { ll: [la, lo], acc: 8, t: Date.now() }; onPos(); }, parseHours, fromLink, stopAt, kindOfPlace: q => (catOf(q) || {}).id || null, spotOf: q => ((catOf(q) || {}).spot || {}).n || null };
