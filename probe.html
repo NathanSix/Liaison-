@@ -1,8 +1,13 @@
 <!DOCTYPE html><html><head><meta charset="utf-8"><title>probe</title><meta name="robots" content="noindex"></head><body><pre id="o"></pre><script>
-(async()=>{const o=document.getElementById('o');const r=await fetch('https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/camsys%2Fsubway-alerts.json');const tx=await r.text();const j=JSON.parse(tx);
-let s='bytes '+tx.length+' alerts '+j.entity.length+'\n';const A=Date.UTC(2027,0,5,13)/1e3,B=Date.UTC(2027,0,9,4)/1e3;
-s+=JSON.stringify(j.entity[0]).slice(0,900)+'\n\n';
-for(const e of j.entity){const a=e.alert,ap=(a.active_period||[]).filter(p=>p.start<B&&(p.end||9e9)>A);if(!ap.length)continue;const m=a['transit_realtime.mercury_alert']||{};const rt=[...new Set((a.informed_entity||[]).map(x=>x.route_id).filter(Boolean))].join(',');const h=(a.header_text&&a.header_text.translation||[]).find(t=>t.language=='en');
-s+=[rt,m.alert_type,(h?h.text:'').replace(/\s+/g,' ').slice(0,150),ap.slice(0,3).map(p=>new Date(p.start*1e3).toLocaleString('en-US',{timeZone:'America/New_York',month:'numeric',day:'numeric',hour:'numeric',minute:'2-digit'})+'>'+(p.end?new Date(p.end*1e3).toLocaleString('en-US',{timeZone:'America/New_York',month:'numeric',day:'numeric',hour:'numeric',minute:'2-digit'}):'open')).join('; '),ap.length].join(' | ')+'\n'}
+(async()=>{const o=document.getElementById('o');let s='';
+const j=await(await fetch('https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/camsys%2Fsubway-alerts.json')).json();
+const pick=(f)=>{const e=j.entity.find(f);if(!e)return;const a=e.alert;s+=JSON.stringify({id:e.id,ie:(a.informed_entity||[]).slice(0,14).map(x=>[x.route_id,x.stop_id,(x['transit_realtime.mercury_entity_selector']||{}).sort_order]),n:(a.informed_entity||[]).length,ap:a.active_period.slice(0,2),type:a['transit_realtime.mercury_alert'].alert_type,desc:((a.description_text||{}).translation||[{}])[0].text&&((a.description_text||{}).translation||[{}])[0].text.slice(0,260)})+'\n\n'};
+const H=(t)=>e=>((e.alert.header_text||{}).translation||[{text:''}])[0].text.includes(t);
+pick(H('Manhattan-bound [D] skips 20 Av'));pick(H('No [W] between 57 St'));pick(H('Flushing-bound [7] skips 52 St'));pick(H('Coney Island-Stillwell Av to 36 St'));
+const b=new Uint8Array(await(await fetch('https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/nyct%2Fgtfs-nqrw')).arrayBuffer());
+const rd=(b,p,e,cb)=>{const v=()=>{let r=0,m=1,x;do{x=b[p++];r+=(x&127)*m;m*=128}while(x&128);return r};while(p<e){const k=v(),f=Math.floor(k/8),w=k&7;if(w===0)cb(f,v());else if(w===2){const n=v();cb(f,null,p,p+n);p+=n}else if(w===5)p+=4;else if(w===1)p+=8;else break}};
+const D=new TextDecoder(),str=(a,z)=>D.decode(b.subarray(a,z));let n=0,out=[];
+rd(b,0,b.length,(f,v,a,z)=>{if(f!==2)return;rd(b,a,z,(f,v,a,z)=>{if(f!==3)return;const t={r:'',id:'',s:[]};rd(b,a,z,(f,v,a,z)=>{if(f===1)rd(b,a,z,(f,v,a,z)=>{if(f===5)t.r=str(a,z);if(f===1)t.id=str(a,z)});if(f===2){const u={};rd(b,a,z,(f,v,a,z)=>{if(f===4)u.id=str(a,z);if(f===2||f===3)rd(b,a,z,(g,v)=>{if(g===2)u[f===2?'a':'d']=v})});t.s.push(u)}});n++;if(out.length<3)out.push(t)})});
+s+='trips '+n+'\n'+out.map(t=>JSON.stringify({r:t.r,id:t.id,n:t.s.length,s:t.s.slice(0,4)})).join('\n')+'\nnow '+Math.floor(Date.now()/1e3);
 o.textContent=s+'\nEND'})();
 </script></body></html>
