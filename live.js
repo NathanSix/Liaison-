@@ -5,6 +5,23 @@ const V = {}, BASE = 'https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/';
 const store = { get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} } };
 const get = async (u, as, ms) => { const c = new AbortController(), t = setTimeout(() => c.abort(), ms || 9000); try { const r = await fetch(u, { signal: c.signal }); if (!r.ok) throw new Error(r.status); return await r[as](); } finally { clearTimeout(t); } };
 V.get = get;
+/* The forecast by date. Open-Meteo sees 16 days ahead but now and then turns a shared phone address away; then the National Weather Service steps in with the next seven. */
+V.forecast = async (la, lo, old = {}) => {
+  try {
+    const { daily: w } = await get('https://api.open-meteo.com/v1/forecast?latitude=' + la + '&longitude=' + lo + '&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code&temperature_unit=fahrenheit&timezone=America%2FNew_York&forecast_days=16', 'json'), out = {};
+    w.time.forEach((d, i) => { if (w.temperature_2m_max[i] != null) out[d] = { hi: Math.round(w.temperature_2m_max[i]), lo: Math.round(w.temperature_2m_min[i]), p: w.precipitation_probability_max[i] || 0, snow: /^(7[1-7]|8[56])$/.test(String(w.weather_code[i])) }; });
+    return out;
+  } catch (e) {
+    const at = await get('https://api.weather.gov/points/' + la + ',' + lo, 'json'), f = await get(at.properties.forecast, 'json'), out = {};
+    for (const x of f.properties.periods) {
+      if (+x.startTime.slice(11, 13) < 5) continue; // the rest of last night
+      const d = x.startTime.slice(0, 10), p = (x.probabilityOfPrecipitation || {}).value || 0, o = out[d] || (out[d] = { hi: null, lo: null, p: 0, snow: false }); o[x.isDaytime ? 'hi' : 'lo'] = Math.round(x.temperature);
+      if (p > o.p) { o.p = p; o.snow = /snow|flurr|blizzard/i.test(x.shortForecast) && !/rain|sleet/i.test(x.shortForecast); }
+    }
+    for (const d in out) { const o = out[d], q = old[d] || {}; if (o.hi == null) o.hi = q.hi; if (o.lo == null) o.lo = q.lo; if (o.hi == null || o.lo == null) delete out[d]; } // half a day is not a forecast
+    return out;
+  }
+};
 const feedOf = r => /^([1-7]X?|GS)$/.test(r) ? '' : /^(A|C|E|H|FS)$/.test(r) ? '-ace' : /^(B|D|F|FX|M)$/.test(r) ? '-bdfm' : /^(N|Q|R|W)$/.test(r) ? '-nqrw' : /^(J|Z)$/.test(r) ? '-jz' : r === 'G' ? '-g' : r === 'L' ? '-l' : r === 'SI' ? '-si' : null;
 
 /* The feed is protocol buffers. These few lines read only the parts needed. */

@@ -10,7 +10,7 @@ const T=[
 ['Map pictures',()=>new Promise((y,n)=>{const i=new Image();i.onload=()=>y();i.onerror=n;i.src='https://tile.openstreetmap.org/15/9650/12315.png'})],
 ['Walking directions',()=>J('https://routing.openstreetmap.de/routed-foot/route/v1/foot/-73.9857,40.7580;-73.9832,40.7536?overview=false',r=>r.json())],
 ['Place search',()=>J('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=times%20square%20new%20york',r=>r.json()).catch(()=>J('https://photon.komoot.io/api/?limit=1&q=times%20square%20new%20york',r=>r.json()))],
-['Weather',()=>J('https://api.open-meteo.com/v1/forecast?latitude=40.75&longitude=-73.99&daily=temperature_2m_max&forecast_days=1',r=>r.json())],
+['Weather',()=>J('https://api.open-meteo.com/v1/forecast?latitude=40.75&longitude=-73.99&daily=temperature_2m_max&forecast_days=1',r=>r.json()).catch(()=>J('https://api.weather.gov/points/40.75,-73.99',r=>r.json()).then(q=>J(q.properties.forecast,r=>r.json())).then(f=>f.properties.periods[0].temperature))],
 ['Live subway trains',()=>J('https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/nyct%2Fgtfs-bdfm',r=>r.arrayBuffer())],
 ['Subway stairs',()=>J('https://data.ny.gov/resource/i9wp-a4ja.json?$limit=1',r=>r.json())],
 ['Sharing between phones',()=>Share.reach(2)],['Locking the plan',async()=>{if(!(window.crypto&&crypto.subtle))throw 0}],['Photo storage',async()=>{if(!window.indexedDB)throw 0}],['Working without a signal',async()=>{if(!('serviceWorker' in navigator))throw 0}]];
