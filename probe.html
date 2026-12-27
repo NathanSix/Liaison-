@@ -1,13 +1,13 @@
-<!DOCTYPE html><html><head><meta charset="utf-8"><title>probe</title><meta name="robots" content="noindex"></head><body><pre id="o"></pre><script>
-(async()=>{const o=document.getElementById('o');let s='';
-const j=await(await fetch('https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/camsys%2Fsubway-alerts.json')).json();
-const pick=(f)=>{const e=j.entity.find(f);if(!e)return;const a=e.alert;s+=JSON.stringify({id:e.id,ie:(a.informed_entity||[]).slice(0,14).map(x=>[x.route_id,x.stop_id,(x['transit_realtime.mercury_entity_selector']||{}).sort_order]),n:(a.informed_entity||[]).length,ap:a.active_period.slice(0,2),type:a['transit_realtime.mercury_alert'].alert_type,desc:((a.description_text||{}).translation||[{}])[0].text&&((a.description_text||{}).translation||[{}])[0].text.slice(0,260)})+'\n\n'};
-const H=(t)=>e=>((e.alert.header_text||{}).translation||[{text:''}])[0].text.includes(t);
-pick(H('Manhattan-bound [D] skips 20 Av'));pick(H('No [W] between 57 St'));pick(H('Flushing-bound [7] skips 52 St'));pick(H('Coney Island-Stillwell Av to 36 St'));
-const b=new Uint8Array(await(await fetch('https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/nyct%2Fgtfs-nqrw')).arrayBuffer());
-const rd=(b,p,e,cb)=>{const v=()=>{let r=0,m=1,x;do{x=b[p++];r+=(x&127)*m;m*=128}while(x&128);return r};while(p<e){const k=v(),f=Math.floor(k/8),w=k&7;if(w===0)cb(f,v());else if(w===2){const n=v();cb(f,null,p,p+n);p+=n}else if(w===5)p+=4;else if(w===1)p+=8;else break}};
-const D=new TextDecoder(),str=(a,z)=>D.decode(b.subarray(a,z));let n=0,out=[];
-rd(b,0,b.length,(f,v,a,z)=>{if(f!==2)return;rd(b,a,z,(f,v,a,z)=>{if(f!==3)return;const t={r:'',id:'',s:[]};rd(b,a,z,(f,v,a,z)=>{if(f===1)rd(b,a,z,(f,v,a,z)=>{if(f===5)t.r=str(a,z);if(f===1)t.id=str(a,z)});if(f===2){const u={};rd(b,a,z,(f,v,a,z)=>{if(f===4)u.id=str(a,z);if(f===2||f===3)rd(b,a,z,(g,v)=>{if(g===2)u[f===2?'a':'d']=v})});t.s.push(u)}});n++;if(out.length<3)out.push(t)})});
-s+='trips '+n+'\n'+out.map(t=>JSON.stringify({r:t.r,id:t.id,n:t.s.length,s:t.s.slice(0,4)})).join('\n')+'\nnow '+Math.floor(Date.now()/1e3);
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>probe</title><meta name="robots" content="noindex"></head><body><pre id="o" style="white-space:pre-wrap"></pre><script>
+(async()=>{const o=document.getElementById('o');let s='';const zz=n=>new Promise(r=>setTimeout(r,n));
+const J=async u=>{const r=await fetch(u);return r.json()};
+const O=async(n,a,b)=>{try{const j=await J('https://routing.openstreetmap.de/routed-foot/route/v1/foot/'+a[1]+','+a[0]+';'+b[1]+','+b[0]+'?overview=false');s+=n+' '+(j.routes[0].distance/1609.34).toFixed(2)+'mi\n'}catch(e){s+=n+' '+e+'\n'}await zz(1100)};
+const AT=[40.85586,-73.8876];
+await O('Fordham Rd BD',[40.86130,-73.89775],AT);await O('182-183 BD',[40.85609,-73.90074],AT);await O('Fordham Rd 4',[40.8628,-73.90103],AT);
+await O('Times Sq-Bryant',[40.758,-73.9855],[40.7536,-73.9832]);
+const N=async q=>{try{const j=await J('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=4&addressdetails=1&extratags=1&viewbox=-74.06,40.92,-73.70,40.54&bounded=1&q='+encodeURIComponent(q));s+='\nQ '+q+'\n'+j.map(x=>JSON.stringify({n:x.name,c:x.category,t:x.type,l:x.lat+','+x.lon,a:[x.address&&x.address.house_number,x.address&&x.address.road,x.address&&(x.address.neighbourhood||x.address.suburb)],h:(x.extratags||{}).opening_hours,cu:(x.extratags||{}).cuisine,imp:x.importance})).join('\n')+'\n'}catch(e){s+=q+' '+e+'\n'}await zz(1300)};
+for(const q of['katz delicatessen','levain bakery','joes pizza carmine','the met','museum of natural history','lombardis','10 west 33rd st','museum of pizza xyz'])await N(q);
+for(const f of['nyct%2Fgtfs','nyct%2Fgtfs-ace','nyct%2Fgtfs-l','nyct%2Fgtfs-g','nyct%2Fgtfs-jz'])try{const r=await fetch('https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/'+f);const b=await r.arrayBuffer();s+=f+' '+r.status+' '+b.byteLength+' '+r.headers.get('content-type')+'\n'}catch(e){s+=f+' '+e+'\n'}
+try{const j=await J('https://api.open-meteo.com/v1/forecast?latitude=40.75&longitude=-73.99&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code&temperature_unit=fahrenheit&timezone=America%2FNew_York&forecast_days=16');s+=JSON.stringify(j.daily)+'\n'}catch(e){s+='wx '+e+'\n'}
 o.textContent=s+'\nEND'})();
 </script></body></html>
