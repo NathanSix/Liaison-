@@ -4,9 +4,19 @@
 'use strict';
 const P = {}, E = () => g.Engine, outOf = s => s.out || s.ll;
 const LUNCH = [690, 870], DINNER = [1050, 1230], NEVER = 4000, SKIP = [700, 1500, 3500, 3900];
-const mealOf = s => s.k !== 'food' ? 0 : s.bar ? 3 : s.dur >= 35 ? 1 : 2;     // 1 a proper meal, 2 a bite, 3 a bar
-const sweetOf = s => s.k === 'food' && (s.sw || s.pm || s.am && (s.dur || 0) < 35) ? 1 : 0;   // coffee, pastry, ice cream: goes with anything
-const LONG = 8, HEAVY = 5;   // hours out before a day starts to feel long, and how much that counts
+// What kind of food stop it is. Places you add yourself carry no label, so the name has a say.
+const BAR = /\b(pub|taproom|brew(ery|pub)|beer (hall|garden)|(olde? )?ale ?house|cocktails?|speakeasy|saloon)\b|\b(dive|wine|cocktail|beer|sports|rooftop|hotel|piano|irish) bar\b/i, SWEET = /\b(baker(y|ies)|pastr(y|ies)|pasticceria|patisserie|coffee|espresso|do(ugh)?nuts?|ice cream|gelato|cookies?|cupcakes?|chocolates?|desserts?|cannoli|candy|tea)\b/i;
+P.bars = new Set(); // places of the plan that are bars without saying so
+const barOf = s => !!(s.bar || P.bars.has(s.id) || BAR.test(s.n || '') && !SWEET.test(s.n || '')), long = s => s.d0 || s.dur || 0;
+const mealOf = s => s.k !== 'food' ? 0 : barOf(s) ? 3 : long(s) >= 35 ? 1 : 2;     // 1 a proper meal, 2 a bite, 3 a bar
+const sweetOf = s => s.k === 'food' && !barOf(s) && (s.sw || s.pm || long(s) < 35 && (s.am || SWEET.test(s.n || ''))) ? 1 : 0;   // coffee, pastry, ice cream
+const LONG = 11, HEAVY = 5;   // hours on the go before a day starts to feel long, and how much that counts
+const LOOSE = 90, OPEN = 3.6, IDLE = 70;   // minutes a day may stay open for whatever comes up; more than that starts to count, and one big hole counts more than two small ones. A day with hours to spare and nothing in it counts extra
+/* Minutes to leave between two stops with food, from the end of one to the start of the next. */
+const gapOf = (a, b, sa, sb) => a === 3 || b === 3 ? a === b ? 30 : 60 : a === 1 && b === 1 ? 210 : sa || sb ? 90 : a === 1 || b === 1 ? 150 : 120;
+P.gap = (a, b) => gapOf(mealOf(a), mealOf(b), sweetOf(a), sweetOf(b));
+/* Which food stops of a day are too close: rows is a schedule from Engine.run. */
+P.close = rows => { const f = rows.filter(x => mealOf(x.s)), out = []; f.forEach((x, i) => { for (let j = i - 1; j >= 0; j--) { const y = f[j], need = P.gap(y.s, x.s), gap = Math.round(x.start - y.end); if (gap < need - 4) { out.push({ a: y.s, b: x.s, gap, need }); break; } } }); return out; };
 const USUAL = { shop: [600, 1200], see: [540, 1290], food: [480, 1320], wander: [480, 1380] };
 P.stays = s => !!(s.fix || s.flex || s.keep >= 3 || s.k === 'bed' || s.k === 'plane');
 
@@ -26,40 +36,54 @@ P.solve = async (days, trip, items, o = {}) => {
   let done = 0;
   for (const a of N) { for (const b of N) if (a !== b && (a.out === b.city) && !(a.home && b.home)) leg(a.i, b.i); if (!await breathe(.35 * ++done / N.length)) return null; }
 
-  const held = new Map();
-  const cost = (d, seq, note) => {
-    let t = d.go, p = d.s0, c = 0, go = 0, load = 0, ate = -1e4, bit = -1e4, bitSw = 0, meals = 0; const kinds = [];
+    const cost = (d, seq, note) => {
+    let t = d.go, p = d.s0, c = 0, go = 0, load = 0, meals = 0, open = 0, lunch = 0, dinner = 0, extra = 0; const kinds = [], food = [];
     for (let q = 0; q < seq.length; q++) {
       const n = N[seq[q]], s = n.s, m = leg(p, n.i), arr = t + m; go += m; let st = arr, end;
       if (s.fix) { if (arr > s.t - n.by) c += NEVER + (arr - s.t + n.by) * 20; st = s.t; end = st + n.dur; }
       else {
         const h = s.hours ? s.hours[d.dow] : undefined; if (h === null) c += 9000; if (h && st < h[0]) st = h[0]; if (s.t != null && st < s.t) st = s.t; if (n.at && arr > s.t + 5) c += NEVER + (arr - s.t) * 20;
-        if (n.meal === 1 && !n.at && !n.lock) { // dinner is not at four in the afternoon
-          const was = st; if (st > 630 && st < LUNCH[0]) st = LUNCH[0]; else if (st > LUNCH[1] + (meals ? 0 : 60) && st < DINNER[0]) st = DINNER[0]; if (h && st + n.min > h[1]) st = was; if (note && st > was) note(n, st);
-          c += st < 630 ? s.am ? 4 : 45 : st < LUNCH[0] ? 0 : st <= LUNCH[1] ? 0 : st < DINNER[0] ? (st - LUNCH[1]) * .6 : Math.max(0, st - DINNER[1]) * .7;
+        if (n.meal === 1 && !n.at) { // dinner is not at four in the afternoon
+          const was = st; if (n.lock) ; else if (!s.am && st >= 600 && st < LUNCH[0]) st = LUNCH[0]; else if (st > LUNCH[1] + (meals ? 0 : 60) && st < DINNER[0]) st = DINNER[0]; if (h && st + n.min > h[1]) st = was; if (note && st > was) note(n, st);
+          c += st < 630 ? s.am ? 4 : 45 : st < LUNCH[0] ? 0 : st <= LUNCH[1] ? 0 : st < DINNER[0] ? 20 + (st - LUNCH[1]) * .6 : Math.max(0, st - DINNER[1]) * .7;
+        }
+        if (n.meal && !n.at && !n.lock) { // a short wait keeps two food stops apart
+          let w = st; for (const f of food) w = Math.max(w, f.end + gapOf(f.m, n.meal, f.sw, n.sw)); if (w > st && w - st <= 45 && !(h && w + n.min > h[1])) { st = Math.ceil(w / 5) * 5; if (note) note(n, st); }
         }
         st = e.slot(s, st); end = s.lv != null ? Math.max(st + n.min, s.lv) : st + n.dur;
         if (s.flex) { const x = N[seq[q + 1]]; if (x && x.s.fix) end = Math.max(Math.min(end, x.s.t - x.by - leg(n.i, x.i)), st + n.min); }
-        if (h) { if (st + n.min > h[1]) c += NEVER + (st + n.min - h[1]) * 20; else if (end > h[1]) { c += (end - h[1]) * .8; end = h[1]; } }
-        const idle = st - arr; if (idle > 75) c += (idle - 75) * .08; if (n.lock) c += Math.min(75, idle) * .2; // an afternoon of nothing before check-in counts too
+        if (h) { if (st + n.min > h[1]) c += NEVER + (st + n.min - h[1]) * 20; else if (end > h[1]) { c += (end - h[1]) * (n.lock ? .8 : 2.5); end = h[1]; } }
+        const idle = st - arr; open += idle; if (idle > 75) c += (idle - 75) * .12; if (n.lock) c += Math.min(75, idle) * .2; // an afternoon of nothing before check-in counts too
         if (!n.lock) {
           if (s.cat) { if (kinds.includes(s.cat)) c += 45; kinds.push(s.cat); } // the second coffee is for another day
-          c += (n.bias || 0) + Math.min(75, idle) * (q ? .45 : .25); load += end - st; if (n.at) c += Math.max(0, arr - s.t + 10) * 3; if (s.light && (st + Math.min(25, n.dur) > d.sun.set || st < d.sun.rise)) c += 1600;
+          c += (n.bias || 0) + Math.min(75, idle) * .45; if (s.extra) extra++; load += end - st; if (n.at) c += Math.max(0, arr - s.t + 10) * 3; if (s.light && (st + Math.min(25, n.dur) > d.sun.set || st < d.sun.rise)) c += 1600;
           const u = s.u || (h === undefined && !n.at && USUAL[s.k]); if (u && !n.at) { const w = s.u ? 1.5 : .5; c += Math.max(0, u[0] - st) * w + Math.max(0, end - u[1]) * w; }
-          if (s.am) c += Math.max(0, st - 690) * .35;
+          if (s.am) c += Math.max(0, st - 690) * .7;
           if (s.pm) c += Math.max(0, 780 - st) * .35;
           if (n.meal === 3) c += Math.max(0, 960 - st) * .4;
         }
-        if (n.meal === 1) { if (st - ate < 165) c += 40 + (165 - st + ate) * 2; else if (st - bit < 120) c += bitSw ? st - bit < 45 ? 8 : 0 : 18 + (120 - st + bit) * .5; ate = bit = end; bitSw = 0; meals++; } else if (n.meal === 2) { if (st - bit < 120) c += n.sw || bitSw ? st - bit < 60 && n.sw === bitSw ? 14 : 0 : 26 + (120 - st + bit) * .4; if (!s.am && !n.lock) c += Math.max(0, 660 - st) * .3; bit = end; bitSw = n.sw; }
+        if (n.meal) {
+          let short = 0; for (const f of food) { const need = gapOf(f.m, n.meal, f.sw, n.sw), g = st - f.end; if (g < need) short = Math.max(short, 80 + (need - g) * 1.7); } c += short;
+          if (n.meal === 1 && !(s.am && st < 645) && ++meals > 2) c += 70;
+          if (n.meal === 2 && !s.am && !n.lock) c += Math.max(0, 660 - st) * .3;
+          if (n.meal !== 3 && !n.sw) { if (st >= 640 && st <= 915) lunch = 1; if (st >= 1010 && st <= 1290) dinner = 1; }
+          food.push({ m: n.meal, sw: n.sw, end, lock: n.lock });
+        }
       }
       t = end; p = n.i;
     }
-    if (d.s1 >= 0) { const m = leg(p, d.s1); go += m; t += m; } if (d.by != null && t > d.by) c += NEVER + (t - d.by) * 20;
-    const hrs = (load + go) / 60; return c + go + Math.max(0, t - 1290) * .25 + hrs * hrs * 1.8 + Math.max(0, hrs - LONG) ** 2 * HEAVY + (hrs > 5 && !meals && t > 1140 && t - d.go > 420 ? 12 : 0);
+    if (d.s1 >= 0) { const m = leg(p, d.s1); go += m; t += m; } if (d.by != null) { if (t > d.by) c += NEVER + (t - d.by) * 20; else open += d.by - t; }
+    // The day runs from when you head out to when you want to be back. Time left open in it costs more the more there is, so stops spread over all the days and into the evenings.
+    const hrs = (load + go) / 60, hole = Math.max(0, open - LOOSE) / 60; if (extra) c += Math.max(0, LOOSE - open) * 1.5;
+    return c + go + hole * hole * OPEN + Math.max(0, hrs - LONG) ** 2 * HEAVY + (d.lunch && !lunch ? 34 : 0) + (d.dinner && !dinner ? 58 : 0) + (!load && !extra && seq.length === d.seq.length && open > 210 ? IDLE : 0);
   };
+  for (const d of D) { // is there an hour for lunch, and for dinner, around the bookings?
+    let t = d.go, p = d.s0; const holes = []; for (const i of d.seq) { const n = N[i], m = leg(p, i), st = n.s.fix ? Math.max(t + m, n.s.t) : e.slot(n.s, Math.max(t + m, n.s.t || 0, n.s.hours && n.s.hours[d.dow] ? n.s.hours[d.dow][0] : 0)); if (e.city(N[p].s.ll) === n.city || p === d.s0) holes.push([t, st - m]); t = st + n.dur; p = i; } holes.push([t, d.by == null ? t : d.by]);
+    const room = (a, b) => holes.some(([x, y]) => Math.min(y, b) - Math.max(x, a) >= 60) ? 1 : 0; d.lunch = room(660, 900); d.dinner = room(1035, 1290);
+  }
   const ok = (d, seq, q, n) => { const p = q ? N[seq[q - 1]] : N[d.s0], x = q < seq.length ? N[seq[q]] : null; return (q ? p.out : e.city(d.day.start.ll)) === n.city && !e.sealed(p.s, x && x.s); };
   const memo = D.map(() => new Map()), of = (d, seq) => { const k = seq.join(), m = memo[d.k]; let v = m.get(k); if (v === undefined) { v = cost(d, seq); if (m.size > 40000) m.clear(); m.set(k, v); } return v; };
-  const want = n => SKIP[n.keep] + (n.at ? 300 : 0);
+  const want = n => n.s.extra ? n.meal ? 40 : 75 : SKIP[n.keep] + (n.at ? 300 : 0); // an extra goes in only where it costs little
   const put = (S, C, g) => { // cheapest place for one item, or leave it out
     const l = G[g]; let best = want(face(g)), bd = -1, bq = 0, bi = -1, second = best; const taken = l.length > 1 && new Set(S.flatMap(q => q.map(i => N[i].s.id)));
     for (const i of l) { const n = N[i]; if (taken && taken.has(n.s.id)) continue; 
@@ -73,7 +97,7 @@ P.solve = async (days, trip, items, o = {}) => {
   let S = D.map(d => d.seq.slice()), C = D.map((d, k) => of(d, S[k])), out = G.map((_, g) => g);
   for (;;) { let pick = null; for (const g of out) { const w = put(S, C, g); if (w.bd < 0) continue; const v = w.gap + face(g).keep * 60; if (!pick || v > pick.v) pick = { v, g, w }; } if (!pick) break; place(S, C, pick.w); out = out.filter(g => g !== pick.g); if (!await breathe(.35 + .15 * (1 - out.length / Math.max(1, G.length)))) return null; }
   // then keep pulling a few things out and putting them back better
-  let cur = total(C, out), best = { S: S.map(x => x.slice()), out: out.slice(), v: cur }; const ms = o.ms || Math.min(3200, 500 + G.length * 130), t0 = T0(), most = o.most || 30000; let it = 0;
+  let cur = total(C, out), best = { S: S.map(x => x.slice()), out: out.slice(), v: cur }; const ms = o.ms || Math.min(4500, 700 + G.length * 170), t0 = T0(), most = o.most || 30000; let it = 0;
   if (G.length > 1 || G.length && G[0].length > 1) for (; it < most; it++) {
     const f = Math.max((T0() - t0) / ms, it / most); if (f >= 1) break; if (it % 8 === 0 && !await breathe(.5 + .5 * f)) return null;
     const inside = S.flatMap((s, k) => s.filter(i => !N[i].lock)), k = 1 + Math.floor(rnd() * Math.min(6, inside.length)); let take;
@@ -93,10 +117,23 @@ P.settle = (days, fixed, trip, res, free, opts = []) => {
   out.forEach((d, k) => { const base = e.badness(e.run({ ...d, stops: fixed[k] }, trip, opts[k] || {}));
     for (let n = 0; n < 40; n++) { const r = e.run(out[k], trip, opts[k] || {}); if (e.badness(r) <= base) break;
       const c = out[k].stops.filter(s => whose.has(s.id)).map(s => { const z = { ...out[k], stops: out[k].stops.filter(x => x !== s) }; return { s, z, b: e.badness(e.run(z, trip, opts[k] || {})) + (s.keep || 0) * 25 }; }).sort((a, b) => a.b - b.b)[0]; if (!c) break; out[k] = c.z; left.push(whose.get(c.s.id)); } });
-  for (const it of left.slice()) { let best = null; const on = new Set(out.flatMap(d => d.stops.map(s => s.id)));
-    for (const s of it.any || [it]) { if (on.has(s.id)) continue; out.forEach((d, k) => { if (s.on && s.on !== d.id || e.city(s.ll) !== d.city && !d.stops.some(x => e.city(outOf(x)) === e.city(s.ll))) return; const b = e.bestInsert(d, trip, s, opts[k] || {}); if (b && b.bad <= 0 && !b.row.dark && (!best || b.score < best.b.score)) best = { k, b }; }); }
+  for (const it of left.slice()) { if (it.extra) continue; let best = null; const on = new Set(out.flatMap(d => d.stops.map(s => s.id)));
+    for (const s of it.any || [it]) { if (on.has(s.id)) continue; out.forEach((d, k) => { if (s.on && s.on !== d.id || e.city(s.ll) !== d.city && !d.stops.some(x => e.city(outOf(x)) === e.city(s.ll))) return; const b = e.bestInsert(d, trip, s, opts[k] || {}); if (b && b.bad <= 0 && !b.row.dark && !(s.k === 'food' && P.close(b.run.rows).length > P.close(e.run(d, trip, opts[k] || {}).rows).length) && (!best || b.score < best.b.score)) best = { k, b }; }); }
     if (best) { out[best.k] = best.b.day; left.splice(left.indexOf(it), 1); } }
   return { days: out, left };
+};
+/* Uses the slack: a wait for lunch, for doors to open or for a booking goes into the stops before it, and a day that would end early gets longer visits.
+   Never past closing, sunset or a booking, never a length somebody chose (len), and never more than half again. d0 remembers the length it had. */
+P.pace = (day, trip, o = {}) => {
+  const e = E(), done = o.done || new Set(), at = o.at && o.at.id; let d = { ...day, stops: day.stops.map(s => ({ ...s })) }, r = e.run(d, trip, o); const bad = e.badness(r), near = P.close(r.rows).length, cutOff = q => q.rows.reduce((a, x) => a + (x.trimmed || 0), 0), was0 = cutOff(r);
+  const can = s => s.k !== 'food' && s.k !== 'bed' && !P.stays(s) && s.lv == null && !s.slots && !s.len && !done.has(s.id) && s.id !== at && s.dur >= 20, most = s => Math.min(Math.round((s.d0 || s.dur) * 1.5 / 5) * 5, (s.d0 || s.dur) + 45);
+  const grow = (list, need, fits) => { // a little at a time, so one stop does not take it all
+    for (let moved = 1; need >= 5 && moved;) { moved = 0; for (const s of list) { if (need < 5) break; if (s.dur + 5 > most(s)) continue; const was = s.dur, w0 = s.d0; s.d0 = s.d0 || s.dur; s.dur += 5; const q = e.run(d, trip, o), x = q.rows.find(z => z.id === s.id); if (e.badness(q) <= bad && !q.rows.some(z => z.dark) && cutOff(q) <= was0 && (!s.light || x.end <= e.sun(d.date, s.ll).set + 10) && P.close(q.rows).length <= near && fits(q)) { need -= 5; moved = 1; r = q; } else { s.dur = was; if (w0 == null) delete s.d0; } } }
+  };
+  const starts0 = () => Object.fromEntries(r.rows.map(x => [x.id, x.start]));
+  for (let i = 0; i < r.rows.length; i++) { const x = r.rows[i]; if (x.wait < 10 || x.here) continue; const st = starts0(), before = r.rows.slice(0, i).map(y => y.s); let cut = 0; before.forEach((s, k) => { if (s.fix) cut = k + 1; }); grow(before.slice(cut).filter(can).reverse(), x.wait, q => q.rows.slice(i).every(y => y.start <= st[y.id] + 1)); }
+  if (r.back && d.by != null && d.by - r.back.t > 120) { const eve = r.rows.filter(x => mealOf(x.s) === 1 && x.start >= 1010).map(x => x.id), last = r.rows.map(x => !!x.s.fix).lastIndexOf(true); grow(r.rows.slice(last + 1).map(x => x.s).filter(can), d.by - 90 - r.back.t, q => q.back.t <= d.by - 60 && q.rows.every(x => !eve.includes(x.id) || x.start <= 1185) && q.rows.every(x => !(mealOf(x.s) === 1 && x.start > 870 && x.start < 1010 && !(r.rows.find(y => y.id === x.id).start > 870)))); }
+  return d;
 };
 g.Planner = P;
 if (typeof module !== 'undefined') module.exports = P;
