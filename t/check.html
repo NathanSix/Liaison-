@@ -1,0 +1,20 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Phone check</title><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow">
+<style>body{font:17px/1.5 system-ui;margin:24px;max-width:640px}li{margin:6px 0}</style></head><body><h1>Phone check</h1><ul id="o"></ul>
+<script>
+const o=document.getElementById('o'),add=(n,r)=>{const l=document.createElement('li');l.textContent=n+': '+r;o.append(l)};
+const J=async(u,f,opt)=>{const c=new AbortController(),t=setTimeout(()=>c.abort(),12000);try{const r=await fetch(u,{signal:c.signal,...opt});return r.status+' '+(await f(r))}finally{clearTimeout(t)}};
+const T=[
+['map tiles',()=>new Promise((y,n)=>{const i=new Image();i.crossOrigin='anonymous';i.onload=()=>y('ok '+i.width);i.onerror=()=>n('blocked');i.src='https://tile.openstreetmap.org/15/9650/12315.png'})],
+['walking directions',()=>J('https://routing.openstreetmap.de/routed-foot/route/v1/foot/-73.9857,40.7580;-73.9832,40.7536?overview=full&steps=true',async r=>{const j=await r.json();return j.code+' '+Math.round(j.routes[0].distance)+'m'})],
+['place search A',()=>J('https://photon.komoot.io/api/?limit=3&lang=en&lat=40.73&lon=-73.99&q=katz%20delicatessen',async r=>(await r.json()).features.map(f=>f.properties.name).join(' | '))],
+['place search B',()=>J('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=3&countrycodes=us&q=katz%20delicatessen%20new%20york',async r=>(await r.json()).map(f=>f.name).join(' | '))],
+['weather',()=>J('https://api.open-meteo.com/v1/forecast?latitude=40.75&longitude=-73.99&daily=temperature_2m_max&timezone=America%2FNew_York&forecast_days=3',async r=>(await r.json()).daily.time.length+' days')],
+['station stairs',()=>J("https://data.ny.gov/resource/i9wp-a4ja.json?$select=gtfs_stop_id,entrance_latitude,entrance_longitude&$where=entry_allowed='YES'&$limit=5000",async r=>(await r.json()).length+' rows')],
+['live trains, MTA',()=>J('https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/nyct%2Fgtfs-bdfm',async r=>(await r.arrayBuffer()).byteLength+' bytes')],
+['subway alerts, MTA',()=>J('https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/camsys%2Fsubway-alerts.json',async r=>(await r.json()).entity.length+' alerts')],
+['live trains, SEPTA',()=>J('https://www3.septa.org/api/Arrivals/index.php?station=Jefferson%20Station&results=3',async r=>(await r.text()).slice(0,60))],
+['live trains, other',()=>J('https://api.subwaynow.app/stops/D17',async r=>(await r.text()).slice(0,60))],
+['location permission',async()=>navigator.permissions?(await navigator.permissions.query({name:'geolocation'})).state:'unknown'],
+['locking',async()=>!!(window.crypto&&crypto.subtle)],['photo storage',async()=>!!window.indexedDB],['offline support',async()=>'serviceWorker' in navigator]];
+(async()=>{for(const[n,f]of T){try{add(n,await f())}catch(e){add(n,'FAILED '+(e&&e.message||e))}}add('done','')})();
+</script></body></html>

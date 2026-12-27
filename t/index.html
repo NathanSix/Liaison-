@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Trip liaison</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta name="format-detection" content="telephone=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Liaison">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#000000">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-180.png">
+<link rel="stylesheet" href="leaflet.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<form id="lock" hidden>
+  <div class="plate">
+    <h1>Trip liaison</h1>
+    <div id="lockhow"></div>
+    <label for="pass">Passcode</label>
+    <input id="pass" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" inputmode="text">
+    <button class="btn big" type="submit">Unlock</button>
+    <p id="lockmsg" role="status"></p>
+  </div>
+</form>
+
+<div id="app" hidden>
+  <main>
+    <section id="v-today" class="view" aria-label="Today"></section>
+    <section id="v-plan" class="view" aria-label="Plan" hidden></section>
+    <section id="v-go" class="view" aria-label="Directions" hidden>
+      <div id="map"></div>
+      <div id="mapbtns"></div>
+      <div id="gopanel"></div>
+    </section>
+    <section id="v-ideas" class="view" aria-label="Ideas" hidden></section>
+    <section id="v-journal" class="view" aria-label="Journal" hidden></section>
+    <section id="v-trip" class="view" aria-label="Bookings and settings" hidden></section>
+  </main>
+  <div id="simbar" hidden></div>
+  <nav id="tabs" aria-label="Sections"></nav>
+</div>
+
+<div id="shade" hidden></div>
+<div id="sheet" role="dialog" aria-modal="true" hidden></div>
+<div id="viewer" role="dialog" aria-modal="true" aria-label="Photo" hidden></div>
+<div id="toast" role="status" hidden></div>
+<input id="pics" type="file" accept="image/*" multiple hidden>
+
+<script src="leaflet.js"></script>
+<script src="icons.js"></script>
+<script src="transit.js"></script>
+<script src="engine.js"></script>
+<script src="nav.js"></script>
+<script src="live.js"></script>
+<script src="journal.js"></script>
+<script src="demo.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
