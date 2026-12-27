@@ -1,0 +1,8 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>probe</title><meta name="robots" content="noindex"></head><body><pre id="o"></pre><script>
+(async()=>{const o=document.getElementById('o');const r=await fetch('https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/camsys%2Fsubway-alerts.json');const tx=await r.text();const j=JSON.parse(tx);
+let s='bytes '+tx.length+' alerts '+j.entity.length+'\n';const A=Date.UTC(2027,0,5,13)/1e3,B=Date.UTC(2027,0,9,4)/1e3;
+s+=JSON.stringify(j.entity[0]).slice(0,900)+'\n\n';
+for(const e of j.entity){const a=e.alert,ap=(a.active_period||[]).filter(p=>p.start<B&&(p.end||9e9)>A);if(!ap.length)continue;const m=a['transit_realtime.mercury_alert']||{};const rt=[...new Set((a.informed_entity||[]).map(x=>x.route_id).filter(Boolean))].join(',');const h=(a.header_text&&a.header_text.translation||[]).find(t=>t.language=='en');
+s+=[rt,m.alert_type,(h?h.text:'').replace(/\s+/g,' ').slice(0,150),ap.slice(0,3).map(p=>new Date(p.start*1e3).toLocaleString('en-US',{timeZone:'America/New_York',month:'numeric',day:'numeric',hour:'numeric',minute:'2-digit'})+'>'+(p.end?new Date(p.end*1e3).toLocaleString('en-US',{timeZone:'America/New_York',month:'numeric',day:'numeric',hour:'numeric',minute:'2-digit'}):'open')).join('; '),ap.length].join(' | ')+'\n'}
+o.textContent=s+'\nEND'})();
+</script></body></html>
