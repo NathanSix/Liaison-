@@ -66,11 +66,22 @@ const wrongWay = (h, seg) => {
   const m = [...h.matchAll(/([A-Z0-9][A-Za-z0-9./ ]*?(?:-[A-Z][A-Za-z ]*?)?)-bound/g)].map(x => x[1].replace(/^(?:In|No|All)\b.*?,\s*/, '').replace(/^(all|All|some|Some|no|No) /, '').trim());
   return m.length ? !m.some(x => dir.includes(x) || (seg.head || []).some(k => k.includes(x))) : false;
 };
-/* Notices that touch one ride at a given moment. bad = it may not run the way the plan says. */
+/* Notices that touch one ride at a given moment. bad = it may not run the way the plan says.
+   Trains skipping stops you only pass through do not matter, and neither does an express making extra stops. */
 V.notices = (seg, date, min) => {
-  if (!seg.ids || !seg.vid) return []; const t = V.epoch(date, min);
-  return alerts.list.filter(a => a.r.some(r => seg.ids.includes(r)) && a.p.some(p => p[0] <= t + seg.m * 60 && (!p[1] || p[1] >= t)) && (!a.s.length || a.s.some(s => seg.vid.includes(s))) && !wrongWay(a.h, seg))
-    .map(a => ({ id: a.id, h: a.h, d: a.d, type: a.type, bad: !a.s.length ? /suspend|no .*service|severe/i.test(a.type) : (a.s.includes(seg.sid) || a.s.includes(seg.did)) && /skip|suspend|reroute|express/i.test(a.type) }));
+  if (!seg.ids || !seg.vid) return []; const t = V.epoch(date, min), out = [], ends = [seg.from[0], seg.to[0]];
+  for (const a of alerts.list) {
+    if (!a.r.some(r => seg.ids.includes(r)) || !a.p.some(p => p[0] <= t + seg.m * 60 && (!p[1] || p[1] >= t)) || wrongWay(a.h, seg)) continue;
+    const atEnd = a.s.includes(seg.sid) || a.s.includes(seg.did), along = !a.s.length || a.s.some(s => seg.vid.includes(s)); let bad;
+    if (/Stops Skipped|Local to Express/i.test(a.type)) { const named = seg.via.some(v => a.h.includes(v[0])); bad = named ? ends.some(n => a.h.includes(n)) : atEnd; if (!bad) continue; }
+    else if (/Express to Local/i.test(a.type)) continue;
+    else if (/Boarding Change/i.test(a.type)) { if (!a.s.includes(seg.sid)) continue; bad = false; }
+    else if (/Suspend/i.test(a.type)) { if (!along) continue; bad = true; }
+    else if (/Reroute|Trunk|Route Change/i.test(a.type)) { if (!along) continue; bad = atEnd || !a.s.length; }
+    else { if (!along) continue; bad = /severe|no .*service/i.test(a.type); }
+    out.push({ id: a.id, h: a.h, d: a.d, type: a.type, bad });
+  }
+  return out;
 };
 
 /* Where the subway stairs are, so walks aim at a staircase and not the middle of a station. */
