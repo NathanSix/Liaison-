@@ -60,7 +60,11 @@ main{flex:1;min-height:0;position:relative}
 .chips button{min-height:46px;padding:8px 14px;border-radius:9px;background:var(--wash);color:var(--ink);font-weight:700;line-height:1.15}
 .chips button[aria-pressed=true]{background:var(--pick);color:var(--picki)}
 .kinds{display:flex;gap:7px;overflow-x:auto;scrollbar-width:none;margin:10px -16px 0;padding:0 16px 2px;scroll-padding:16px}.kinds::-webkit-scrollbar{display:none}
-.kinds button{flex:none;min-height:44px;padding:8px 13px;border-radius:9px;background:var(--wash);color:var(--deep);font-weight:700;font-size:15.5px;line-height:1.1;white-space:nowrap}
+.kinds button{flex:none;min-height:44px;padding:8px 13px;border-radius:22px;border:2px solid var(--wash);color:var(--deep);font-weight:700;font-size:15.5px;line-height:1.1;white-space:nowrap}
+.which{font-weight:700;font-size:16px;margin-top:12px}.pickday{margin-top:7px}.pickday .five2{display:grid;grid-template-columns:repeat(var(--nd,5),1fr);gap:6px}.pickday .also{display:flex;gap:6px;margin-top:6px}
+.pickday button,.pickday .five2>span,.pickday .also>span{flex:1 1 0;min-height:46px;padding:6px 4px 7px;border-radius:9px;background:var(--wash);color:var(--deep);font-weight:700;font-size:15.5px;line-height:1.1;text-align:center}
+.pickday .five2>*{font-size:14.5px;font-weight:500}.pickday .five2 b{display:block;font-size:19px;line-height:1.1}.pickday .also>span{display:grid;place-items:center}
+.pickday .five2>[aria-pressed=true]{background:var(--btn);color:var(--btni);font-weight:700}.pickday .also [aria-pressed=true]{background:var(--pick);color:var(--picki)}
 .tag{display:inline-flex;align-items:center;gap:5px;font-style:normal;font-weight:700;font-size:14px;line-height:1;padding:4px 7px 4px;border-radius:4px;background:var(--field);color:var(--on);white-space:nowrap;vertical-align:1px}
 .tag svg{width:14px;height:14px}
 
@@ -175,9 +179,6 @@ main{flex:1;min-height:0;position:relative}
 .tip h3{font-size:19px;margin-bottom:8px}.tip li{display:grid;grid-template-columns:34px 1fr;gap:11px;align-items:center;padding:5px 0;line-height:1.3;font-size:16px}.tip li>i{width:34px;height:34px;border-radius:7px;display:grid;place-items:center;background:var(--wash);color:var(--deep);font-style:normal;font-weight:700;font-size:15px}.tip li>i svg{width:20px;height:20px}.tip .btn{margin-top:10px}
 
 /* which of the two plans */
-.which{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;margin-top:14px;border-radius:12px;background:var(--wash)}
-.which button{min-height:44px;text-align:center;font-weight:700;font-size:16px;line-height:1.15;color:var(--deep);border-radius:9px;padding:5px 6px}.which small{display:block;font-weight:500;font-size:13.5px;color:var(--mute);margin-top:1px}
-.which button[aria-pressed=true]{background:var(--pick);color:var(--picki)}.which button[aria-pressed=true] small{color:inherit;opacity:.86}
 .bar{height:12px;border-radius:4px;background:var(--wash);overflow:hidden;margin:8px 0 12px}.bar i{display:block;height:100%;width:4%;background:linear-gradient(90deg,#7446d6 0 20%,#2a6fe0 0 40%,#149a5f 0 60%,#ffc42e 0 80%,#dc4633 0) 0 0/var(--full,350px) 100%;transition:width .25s linear}
 
 /* the day as a strip map: places are white tiles, getting there runs between them */
@@ -213,10 +214,10 @@ main{flex:1;min-height:0;position:relative}
 .edge .ed{width:44px;height:46px;display:grid;place-items:center;color:var(--deep)}
 
 /* getting from one to the next */
-.lg{display:grid;grid-template-columns:var(--tw) 1fr auto;align-items:stretch}
-.lg .t{display:flex;align-items:center}
-.ins{width:46px;height:46px;margin:-6px 0 -6px -8px;display:grid;place-items:center;color:var(--deep)}
-.ins span{width:29px;height:29px;border-radius:7px;border:2px dashed color-mix(in srgb,var(--deep) 62%,transparent);display:grid;place-items:center;background:var(--tint)}.ins svg{width:17px;height:17px}
+.lg{display:grid;grid-template-columns:1fr auto;align-items:center}
+.way1{display:grid;grid-template-columns:var(--tw) 1fr;align-items:stretch;width:100%;min-height:46px;text-align:left}
+.way1 .t{align-self:center;font-size:15px;font-weight:500;color:var(--mute);line-height:1.15;font-variant-numeric:tabular-nums;padding-right:6px}
+.lg .goto{margin-left:8px}
 .segs{display:flex;flex-direction:column;width:100%;text-align:left;--rw:30px}.blk button.segs{min-height:46px}
 .sg{display:grid;grid-template-columns:var(--rw) 1fr;font-size:16px;line-height:1.28;flex:1 0 auto;align-items:center}
 .sg>span{padding:6px 0 6px 12px}
@@ -228,7 +229,6 @@ main{flex:1;min-height:0;position:relative}
 .sg.r>i::before{width:11px;margin-left:-5.5px;background:var(--lc);border-radius:5.5px;box-shadow:0 0 0 1.5px var(--tint)}
 .sg.r>i::after{content:"";position:absolute;left:50%;margin-left:-3px;width:6px;top:3px;bottom:3px;background:radial-gradient(circle at 3px 3px,#fff 2.5px,transparent 3px) top/6px 6px no-repeat,radial-gradient(circle at 3px 3px,#fff 2.5px,transparent 3px) bottom/6px 6px no-repeat}
 .sg.c>i::before{width:6px;margin-left:-3px;background:repeating-linear-gradient(var(--ink) 0 8px,transparent 8px 13px)}
-.trip{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-width:58px;margin:4px 0 4px 6px;font-size:14px;font-weight:500;color:var(--mute);line-height:1.1;text-align:center;font-variant-numeric:tabular-nums}
 .goto{min-width:58px;height:44px;border-radius:9px;background:var(--wash);color:var(--deep);font-weight:700;font-size:17px;display:grid;place-items:center;padding:0 12px 1px;box-shadow:inset 0 -2px 0 color-mix(in srgb,var(--deep) 16%,transparent)}
 .goto.now{background:var(--btn);color:var(--btni);box-shadow:inset 0 -3px 0 var(--btne)}
 .gap{display:grid;grid-template-columns:var(--tw) var(--rw) 1fr;width:100%;align-items:center;text-align:left;min-height:56px}
@@ -259,7 +259,7 @@ main{flex:1;min-height:0;position:relative}
 .step button{height:52px;border-radius:9px;background:var(--wash);color:var(--deep);font-size:27px;text-align:center;box-shadow:inset 0 -2px 0 color-mix(in srgb,var(--deep) 16%,transparent)}
 input[type=text],input[type=time],input[type=search],input[type=number],select,textarea{width:100%;min-height:50px;border-radius:9px;border:2px solid color-mix(in srgb,var(--mute) 78%,var(--card));background:var(--card);padding:9px 12px;font-size:17px;font-weight:400;line-height:1.3;-webkit-appearance:none;appearance:none}
 input::placeholder,textarea::placeholder{color:var(--mute);opacity:1}
-textarea{resize:vertical;min-height:84px}
+textarea{resize:vertical;min-height:84px}.addf textarea{resize:none;min-height:50px;overflow:auto}.addf .btn{align-self:start;min-height:50px}.field2.one{grid-template-columns:1fr}#idtop{display:contents}
 label.f{display:block;font-weight:700;margin:14px 0 6px}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .field2{display:grid;grid-template-columns:1fr auto;gap:9px}
@@ -379,7 +379,7 @@ small.v,.pick small.v,.dayr small.v{display:flex;gap:6px;align-items:flex-start;
 #simbar select{width:auto;min-height:44px;background:transparent;border:0;font-weight:700;color:inherit;padding:0;-webkit-appearance:auto;appearance:auto}#simbar option{color:#000;background:#fff}
 #toast{position:fixed;left:12px;right:12px;bottom:calc(74px + var(--safe-b));max-width:520px;margin:0 auto;background:var(--pick);color:var(--picki);border-radius:10px;padding:11px 15px;display:flex;justify-content:space-between;align-items:center;gap:12px;z-index:1900;font-weight:500;line-height:1.3;box-shadow:0 8px 26px rgb(12 10 26/.4)}
 #toast.up{bottom:auto;top:calc(var(--safe-t) + 10px)}
-#toast.bar{bottom:calc(134px + var(--safe-b))}
+#toast.lift{bottom:calc(134px + var(--safe-b))}
 #toast.low{bottom:calc(10px + var(--safe-b))}
 #toast.pic{bottom:auto;top:calc(var(--safe-t) + 62px)}
 #toast.onmap{bottom:auto;top:calc(var(--safe-t) + 72px);right:78px}
