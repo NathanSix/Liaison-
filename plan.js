@@ -17,6 +17,13 @@ const gapOf = (a, b, sa, sb) => a === 3 || b === 3 ? a === b ? 30 : 60 : a === 1
 P.gap = (a, b) => gapOf(mealOf(a), mealOf(b), sweetOf(a), sweetOf(b));
 /* Which food stops of a day are too close: rows is a schedule from Engine.run. */
 P.close = rows => { const f = rows.filter(x => mealOf(x.s)), out = []; f.forEach((x, i) => { for (let j = i - 1; j >= 0; j--) { const y = f[j], need = P.gap(y.s, x.s), gap = Math.round(x.start - y.end); if (gap < need - 4) { out.push({ a: y.s, b: x.s, gap, need }); break; } } }); return out; };
+/* Which meals a day has time for but nothing planned: sweets, coffee and bars do not count. r is that day from Engine.run. */
+P.missing = (d, r) => {
+  const e = E(), holes = [], has = (a, b) => r.rows.some(x => mealOf(x.s) && !barOf(x.s) && !sweetOf(x.s) && x.start >= a && x.start <= b); let t = d.go, city = e.city(d.start.ll);
+  for (const x of r.rows) if (P.stays(x.s)) { if (city === e.city(x.s.ll)) holes.push([t, x.start - (x.leg ? x.leg.m : 0)]); t = x.end; city = e.city(outOf(x.s)); }
+  if (d.by != null && city === d.city) holes.push([t, d.by]); const room = (a, b) => holes.some(([x, y]) => Math.min(y, b) - Math.max(x, a) >= 60);
+  return [...(room(660, 900) && !has(640, 915) ? ['lunch'] : []), ...(room(1035, 1290) && !has(1010, 1290) ? ['dinner'] : [])];
+};
 const USUAL = { shop: [600, 1200], see: [540, 1290], food: [480, 1320], wander: [480, 1380] };
 P.stays = s => !!(s.fix || s.flex || s.keep >= 3 || s.k === 'bed' || s.k === 'plane');
 
@@ -45,7 +52,7 @@ P.solve = async (days, trip, items, o = {}) => {
         const h = s.hours ? s.hours[d.dow] : undefined; if (h === null) c += 9000; if (h && st < h[0]) st = h[0]; if (s.t != null && st < s.t) st = s.t; if (n.at && arr > s.t + 5) c += NEVER + (arr - s.t) * 20;
         if (n.meal === 1 && !n.at) { // dinner is not at four in the afternoon
           const was = st; if (n.lock) ; else if (!s.am && st >= 600 && st < LUNCH[0]) st = LUNCH[0]; else if (st > LUNCH[1] + (meals ? 0 : 60) && st < DINNER[0]) st = DINNER[0]; if (h && st + n.min > h[1]) st = was; if (note && st > was) note(n, st);
-          c += st < 630 ? s.am ? 4 : 45 : st < LUNCH[0] ? 0 : st <= LUNCH[1] ? 0 : st < DINNER[0] ? 20 + (st - LUNCH[1]) * .6 : Math.max(0, st - DINNER[1]) * .7;
+          c += st < 630 ? s.am ? 4 : 45 : st < LUNCH[0] ? 0 : st <= LUNCH[1] ? Math.max(0, st - 795) * .25 : st < DINNER[0] ? 20 + (st - LUNCH[1]) * .6 : Math.max(0, st - DINNER[1]) * .7;
         }
         if (n.meal && !n.at && !n.lock) { // a short wait keeps two food stops apart
           let w = st; for (const f of food) w = Math.max(w, f.end + gapOf(f.m, n.meal, f.sw, n.sw)); if (w > st && w - st <= 45 && !(h && w + n.min > h[1])) { st = Math.ceil(w / 5) * 5; if (note) note(n, st); }
@@ -56,7 +63,8 @@ P.solve = async (days, trip, items, o = {}) => {
         const idle = st - arr; open += idle; if (idle > 75) c += (idle - 75) * .12; if (n.lock) c += Math.min(75, idle) * .2; // an afternoon of nothing before check-in counts too
         if (!n.lock) {
           if (s.cat) { if (kinds.includes(s.cat)) c += 45; kinds.push(s.cat); } // the second coffee is for another day
-          c += (n.bias || 0) + Math.min(75, idle) * .45; if (s.extra) extra++; load += end - st; if (n.at) c += Math.max(0, arr - s.t + 10) * 3; if (s.light && (st + Math.min(25, n.dur) > d.sun.set || st < d.sun.rise)) c += 1600;
+          c += (n.bias || 0) + Math.min(75, idle) * .45; if (s.extra) extra++; load += end - st; if (n.at) c += Math.max(0, arr - s.t + 10) * 3; if (s.light && (st + Math.min(25, n.dur) > d.sun.set || st < d.sun.rise)) c += 1600; if (s.light) c += Math.max(0, end - d.sun.set - 10) * .9; // most of a walk in the park should be in daylight
+         
           const u = s.u || (h === undefined && !n.at && USUAL[s.k]); if (u && !n.at) { const w = s.u ? 1.5 : .5; c += Math.max(0, u[0] - st) * w + Math.max(0, end - u[1]) * w; }
           if (s.am) c += Math.max(0, st - 690) * .7;
           if (s.pm) c += Math.max(0, 780 - st) * .35;
@@ -127,12 +135,14 @@ P.settle = (days, fixed, trip, res, free, opts = []) => {
 P.pace = (day, trip, o = {}) => {
   const e = E(), done = o.done || new Set(), at = o.at && o.at.id; let d = { ...day, stops: day.stops.map(s => ({ ...s })) }, r = e.run(d, trip, o); const bad = e.badness(r), near = P.close(r.rows).length, cutOff = q => q.rows.reduce((a, x) => a + (x.trimmed || 0), 0), was0 = cutOff(r);
   const can = s => s.k !== 'food' && s.k !== 'bed' && !P.stays(s) && s.lv == null && !s.slots && !s.len && !done.has(s.id) && s.id !== at && s.dur >= 20, most = s => Math.min(Math.round((s.d0 || s.dur) * 1.5 / 5) * 5, (s.d0 || s.dur) + 45);
+  const kind = q => q.rows.every(x => { const y = r.rows.find(z => z.id === x.id); if (!y || x.end <= y.end && x.start <= y.start) return true; // longer visits must not push lunch into the afternoon, or an outdoor stop into the dark
+    return !(mealOf(x.s) === 1 && x.start > 870 && x.start < 1010 && x.start > y.start) && !(x.s.light && x.end > y.end && x.end > e.sun(d.date, x.s.ll).set + 10); });
   const grow = (list, need, fits) => { // a little at a time, so one stop does not take it all
-    for (let moved = 1; need >= 5 && moved;) { moved = 0; for (const s of list) { if (need < 5) break; if (s.dur + 5 > most(s)) continue; const was = s.dur, w0 = s.d0; s.d0 = s.d0 || s.dur; s.dur += 5; const q = e.run(d, trip, o), x = q.rows.find(z => z.id === s.id); if (e.badness(q) <= bad && !q.rows.some(z => z.dark) && cutOff(q) <= was0 && (!s.light || x.end <= e.sun(d.date, s.ll).set + 10) && P.close(q.rows).length <= near && fits(q)) { need -= 5; moved = 1; r = q; } else { s.dur = was; if (w0 == null) delete s.d0; } } }
+    for (let moved = 1; need >= 5 && moved;) { moved = 0; for (const s of list) { if (need < 5) break; if (s.dur + 5 > most(s)) continue; const was = s.dur, w0 = s.d0; s.d0 = s.d0 || s.dur; s.dur += 5; const q = e.run(d, trip, o), x = q.rows.find(z => z.id === s.id); if (e.badness(q) <= bad && !q.rows.some(z => z.dark) && cutOff(q) <= was0 && kind(q) && P.close(q.rows).length <= near && fits(q)) { need -= 5; moved = 1; r = q; } else { s.dur = was; if (w0 == null) delete s.d0; } } }
   };
   const starts0 = () => Object.fromEntries(r.rows.map(x => [x.id, x.start]));
   for (let i = 0; i < r.rows.length; i++) { const x = r.rows[i]; if (x.wait < 10 || x.here) continue; const st = starts0(), before = r.rows.slice(0, i).map(y => y.s); let cut = 0; before.forEach((s, k) => { if (s.fix) cut = k + 1; }); grow(before.slice(cut).filter(can).reverse(), x.wait, q => q.rows.slice(i).every(y => y.start <= st[y.id] + 1)); }
-  if (r.back && d.by != null && d.by - r.back.t > 120) { const eve = r.rows.filter(x => mealOf(x.s) === 1 && x.start >= 1010).map(x => x.id), last = r.rows.map(x => !!x.s.fix).lastIndexOf(true); grow(r.rows.slice(last + 1).map(x => x.s).filter(can), d.by - 90 - r.back.t, q => q.back.t <= d.by - 60 && q.rows.every(x => !eve.includes(x.id) || x.start <= 1185) && q.rows.every(x => !(mealOf(x.s) === 1 && x.start > 870 && x.start < 1010 && !(r.rows.find(y => y.id === x.id).start > 870)))); }
+  if (r.back && d.by != null && d.by - r.back.t > 120) { const eve = r.rows.filter(x => mealOf(x.s) === 1 && x.start >= 1010).map(x => x.id), last = r.rows.map(x => !!x.s.fix).lastIndexOf(true); grow(r.rows.slice(last + 1).map(x => x.s).filter(can), d.by - 90 - r.back.t, q => q.back.t <= d.by - 60 && q.rows.every(x => !eve.includes(x.id) || x.start <= 1185)); }
   return d;
 };
 g.Planner = P;
