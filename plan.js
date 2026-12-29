@@ -39,6 +39,9 @@ P.solve = async (days, trip, items, o = {}) => {
   G.forEach((l, g) => l.forEach(i => gid.set(i, g))); let seed = o.seed || 7; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
   const T0 = () => performance.now(); let slice = T0(), told = 0; const breathe = async f => { if (T0() - slice < 22) return true; await new Promise(r => setTimeout(r, 0)); slice = T0(); told = Math.max(told, f); return !o.tick || o.tick(told) !== false; };
 
+  /* With more food than the days can space out, the gaps shrink evenly instead of sending you across town and back. Two quick bites next door to each other are one stop, not two meals. */
+  const eats = G.filter(l => mealOf(N[l[0]].s)).length, squeeze = Math.min(1, Math.max(.5, 3.2 * D.length / Math.max(1, eats)));
+  const apart = (f, n) => (f.dur <= 20 || n.dur <= 20) && leg(f.i, n.i) <= 3 ? 0 : gapOf(f.m, n.meal, f.sw, n.sw) * squeeze;
   // travel times first: only between places in the same city
   let done = 0;
   for (const a of N) { for (const b of N) if (a !== b && (a.out === b.city) && !(a.home && b.home)) leg(a.i, b.i); if (!await breathe(.35 * ++done / N.length)) return null; }
@@ -55,12 +58,12 @@ P.solve = async (days, trip, items, o = {}) => {
           c += st < 630 ? s.am ? 4 : 45 : st < LUNCH[0] ? 0 : st <= LUNCH[1] ? Math.max(0, st - 795) * .25 : st < DINNER[0] ? 20 + (st - LUNCH[1]) * .6 : Math.max(0, st - DINNER[1]) * .7;
         }
         if (n.meal && !n.at && !n.lock) { // a short wait keeps two food stops apart
-          let w = st; for (const f of food) w = Math.max(w, f.end + gapOf(f.m, n.meal, f.sw, n.sw)); if (w > st && w - st <= 45 && !(h && w + n.min > h[1])) { st = Math.ceil(w / 5) * 5; if (note) note(n, st); }
+          let w = st; for (const f of food) w = Math.max(w, f.end + apart(f, n)); if (w > st && w - st <= 45 && !(h && w + n.min > h[1])) { st = Math.ceil(w / 5) * 5; if (note) note(n, st); }
         }
         st = e.slot(s, st); end = s.lv != null ? Math.max(st + n.min, s.lv) : st + n.dur;
         if (s.flex) { const x = N[seq[q + 1]]; if (x && x.s.fix) end = Math.max(Math.min(end, x.s.t - x.by - leg(n.i, x.i)), st + n.min); }
         if (h) { if (st + n.min > h[1]) c += NEVER + (st + n.min - h[1]) * 20; else if (end > h[1]) { c += (end - h[1]) * (n.lock ? .8 : 2.5); end = h[1]; } }
-        const idle = st - arr; open += idle; if (idle > 75) c += (idle - 75) * .12; if (n.lock) c += Math.min(75, idle) * .2; // an afternoon of nothing before check-in counts too
+        const idle = st - arr; open += idle; if (idle > 75) c += (idle - 75) * .12; if (n.lock) c += Math.min(75, idle) * .2; if (s.flex) c += Math.max(0, st - 1200) * 1.2; // an afternoon of nothing before check-in counts too
         if (!n.lock) {
           if (s.cat) { if (kinds.includes(s.cat)) c += 45; kinds.push(s.cat); } // the second coffee is for another day
           c += (n.bias || 0) + Math.min(75, idle) * .45; if (s.extra) extra++; load += end - st; if (n.at) c += Math.max(0, arr - s.t + 10) * 3; if (s.light && (st + Math.min(25, n.dur) > d.sun.set || st < d.sun.rise)) c += 1600; if (s.light) c += Math.max(0, end - d.sun.set - 10) * .9; // most of a walk in the park should be in daylight
@@ -71,16 +74,16 @@ P.solve = async (days, trip, items, o = {}) => {
           if (n.meal === 3) c += Math.max(0, 960 - st) * .4;
         }
         if (n.meal) {
-          let short = 0; for (const f of food) { const need = gapOf(f.m, n.meal, f.sw, n.sw), g = st - f.end; if (g < need) short = Math.max(short, 80 + (need - g) * 1.7); } c += short;
+          let short = 0; for (const f of food) { const need = apart(f, n), g = st - f.end; if (g < need) short = Math.max(short, 80 + (need - g) * 1.7); } c += short;
           if (n.meal === 1 && !(s.am && st < 645) && ++meals > 2) c += 70;
           if (n.meal === 2 && !s.am && !n.lock) c += Math.max(0, 660 - st) * .3;
           if (n.meal !== 3 && !n.sw) { if (st >= 640 && st <= 915) lunch = 1; if (st >= 1010 && st <= 1290) dinner = 1; }
-          food.push({ m: n.meal, sw: n.sw, end, lock: n.lock });
+          food.push({ m: n.meal, sw: n.sw, end, lock: n.lock, i: n.i, dur: n.dur });
         }
       }
       t = end; p = n.i;
     }
-    if (d.s1 >= 0) { const m = leg(p, d.s1); go += m; t += m; } if (d.by != null) { if (t > d.by) c += NEVER + (t - d.by) * 20; else open += d.by - t; }
+    if (d.s1 >= 0) { const m = leg(p, d.s1); go += m; t += m; } if (d.by != null) { if (t > d.by) c += NEVER + (t - d.by) * 20; else open += d.by - t; } else if (d.day.wide) { c += Math.max(0, t - 1380) * .3; const f = N[seq[0]]; if (f && !f.s.fix) c += Math.max(0, 540 - e.slot(f.s, Math.max(d.go + leg(d.s0, f.i), f.s.hours && f.s.hours[d.dow] ? f.s.hours[d.dow][0] : 0))) * .3; } // open-ended days: early and late are fine, but only when it helps
     // The day runs from when you head out to when you want to be back. Time left open in it costs more the more there is, so stops spread over all the days and into the evenings.
     const hrs = (load + go) / 60, hole = Math.max(0, open - LOOSE) / 60; if (extra) c += Math.max(0, LOOSE - open) * 1.5;
     return c + go + hole * hole * OPEN + Math.max(0, hrs - LONG) ** 2 * HEAVY + (d.lunch && !lunch ? 34 : 0) + (d.dinner && !dinner ? 58 : 0) + (!load && !extra && seq.length === d.seq.length && open > 210 ? IDLE : 0);
@@ -105,7 +108,7 @@ P.solve = async (days, trip, items, o = {}) => {
   let S = D.map(d => d.seq.slice()), C = D.map((d, k) => of(d, S[k])), out = G.map((_, g) => g);
   for (;;) { let pick = null; for (const g of out) { const w = put(S, C, g); if (w.bd < 0) continue; const v = w.gap + face(g).keep * 60; if (!pick || v > pick.v) pick = { v, g, w }; } if (!pick) break; place(S, C, pick.w); out = out.filter(g => g !== pick.g); if (!await breathe(.35 + .15 * (1 - out.length / Math.max(1, G.length)))) return null; }
   // then keep pulling a few things out and putting them back better
-  let cur = total(C, out), best = { S: S.map(x => x.slice()), out: out.slice(), v: cur }; const ms = o.ms || Math.min(4500, 700 + G.length * 170), t0 = T0(), most = o.most || 30000; let it = 0;
+  let cur = total(C, out), best = { S: S.map(x => x.slice()), out: out.slice(), v: cur }; const ms = o.ms || (G.length > 26 ? Math.min(12000, G.length * 200) : Math.min(4500, 700 + G.length * 170)), t0 = T0(), most = o.most || 30000; let it = 0;
   if (G.length > 1 || G.length && G[0].length > 1) for (; it < most; it++) {
     const f = Math.max((T0() - t0) / ms, it / most); if (f >= 1) break; if (it % 8 === 0 && !await breathe(.5 + .5 * f)) return null;
     const inside = S.flatMap((s, k) => s.filter(i => !N[i].lock)), k = 1 + Math.floor(rnd() * Math.min(6, inside.length)); let take;
