@@ -115,7 +115,7 @@ function adopt(s) {
   }
   return s;
 }
-function save() { if (!sim && !store.set('lz.s', S)) toast('This phone is out of space for the app. The last change may not be kept.'); noteSoon(); }
+function save() { if (!sim && !store.set('lz.s', S)) toast('This phone is out of space for the app. The last change may not be kept.'); keepPast(); noteSoon(); }
 const snap = () => JSON.stringify({ ideas: S.ideas, which: S.which, alt: S.alt, ...Object.fromEntries(PLAN.map(k => [k, S[k]])) });
 const runs = () => Object.fromEntries(S.days.map(d => [d.id, E.run(d, TRIP, live(d) || {})]));
 /* Every change to the plan goes through here, so it can be undone and so the app can show what moved because of it. */
@@ -807,6 +807,32 @@ function pickRow(s) {
   const on = dayWith(s.id), has = S.ideas.some(i => i.id === s.id && !i.no), w = has || on ? whoOf(s.id) : [], f = wanters(), mine = has && (!w.length || !f.length || f.every(n => w.includes(n))), D = 'data-id="' + esc(s.id) + '"';
   return '<div class="pkr"><button class="b" type="button" data-a="idea" ' + D + '><b>' + esc(s.n) + '</b><small>' + esc(s.note || '') + '</small><small class="at">' + esc([areaOf(s), E.span(s.dur)].filter(Boolean).join(', ')) + '</small>' + (w.length ? '<small class="ws">' + ic('check') + esc(whoSay(w)) + '</small>' : '') + '</button>' + (on ? '<span class="plus on">' + tag(on, on.name.slice(0, 3)) + '</span>' : '<button class="plus' + (mine ? ' on' : '') + '" type="button" data-a="' + (mine ? 'untake' : 'take') + '" ' + D + ' aria-label="' + (mine ? 'Take ' + esc(s.n) + ' off your list' : has ? 'Want ' + esc(s.n) + ' too' : 'Put ' + esc(s.n) + ' on your list') + '">' + ic(mine ? 'check' : 'plus') + '</button>') + '</div>';
 }
+/* Every place that was ever on the list or a day: {id: {s: the place, a: when it came, g: when it went}}. Kept on this phone, and starting over leaves it alone.
+   Places that went before this was kept left only a mark in what the two phones share. One of the known places still has its name; one that was typed in has just its time. */
+let pastAll = null; const pastBox = () => pastAll || (pastAll = store.get('lz.all') || {}), aPlace = s => s && s.n && s.k !== 'wander' && !P.stays(s);
+function keepPast() {
+  if (sim || !S || PREVIEW) return; const B = pastBox(), t = Date.now(), was = JSON.stringify(B), here = new Set(), put = (s, g) => { const { fit, auto, ...x } = untimed(s), o = B[s.id]; B[s.id] = { s: x, a: o ? o.a : t, g: g ? (o && o.g) || t : 0 }; };
+  for (const s of allPicked()) if (aPlace(s)) { here.add(s.id); put(s, 0); } for (const s of S.cut) if (aPlace(s) && !here.has(s.id)) { here.add(s.id); put(s, 1); }
+  const C = SH && SH.c || {}, first = new Set(given().map(s => s.id)), when = c => c && c[0] > 1.7e12 ? c[0] : 0;
+  for (const id in B) if (!here.has(id) && !B[id].g) B[id].g = when(C['I|' + id]) || t;
+  for (const k in C) { const m = /^(I|(own|mine)\|[SC])\|(.+)$/.exec(k), id = m && m[3]; if (!m || B[id] || C[k][0] < 1e12 || m[2] === 'mine' && first.has(id) || /^w[0-9a-z]{11,}$/.test(id)) continue;
+    const s = C[k][2] ? C[k][2].s : pickOf(id); if (s ? !aPlace(s) : !/^[in][0-9a-z]{11,}$/.test(id)) continue; B[id] = { s: s ? untimed(s) : null, a: /^[in][0-9a-z]{11,}$/.test(id) ? parseInt(id.slice(1, 9), 36) : when(C[k]), g: when(C[k]) || 1 }; }
+  if (JSON.stringify(B) !== was) store.set('lz.all', B);
+}
+const dayStamp = t => new Date(t).toLocaleDateString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric' });
+function pastLists() { // by city, in one fixed order, so nothing jumps when you put one back
+  const B = Object.values(pastBox()), l = B.filter(x => x.s).map(x => ({ ...x, on: dayWith(x.s.id), li: S.ideas.some(i => i.id === x.s.id && !i.no) })).sort((a, b) => a.s.n.localeCompare(b.s.n)), city = x => x.s.city || (x.s.ll ? E.city(x.s.ll) : '');
+  return { l, off: l.filter(x => !x.on && !x.li), lost: B.filter(x => !x.s).length, by: [['New York', 'nyc'], ['Philadelphia', 'phl'], ['Somewhere else', '']].map(([n, c]) => [n, l.filter(x => c ? city(x) === c : !['nyc', 'phl'].includes(city(x)))]).filter(x => x[1].length) };
+}
+function pastSheet() {
+  const { l, off, lost, by } = pastLists(), say = x => [x.on ? 'On ' + x.on.name : x.li ? 'On your list' : 'Taken off' + (x.g > 1.7e12 ? ' ' + dayStamp(x.g) : ''), (x.s.who || []).length > 1 ? 'both of you' : (x.s.who || [])[0]].filter(Boolean).join(', ');
+  sheet(!l.length && !lost ? '<p style="margin-top:4px">Nothing yet. Every place you add shows up here, and stays here when you take it off.</p>' :
+    '<p style="margin-top:4px">' + plural(l.length, 'place') + ' so far. ' + (off.length ? (l.length - off.length) + ' on your list or a day now, ' + off.length + ' taken off.' : 'All of them are on your list or a day.') + '</p>' +
+    (l.length ? '<div class="rowb" style="margin-top:14px">' + (off.length ? btn('pastall', 'Put back all ' + off.length) : '') + btn('pastcopy', 'Copy the list', '', 'soft') + '</div>' : '') +
+    by.map(([n, x]) => '<div class="sec"><h3>' + n + '<i class="n">' + x.length + '</i></h3>' + x.map(y => '<div class="pkr"><div class="b"><b>' + esc(y.s.n) + '</b><small>' + esc(say(y)) + '</small></div>' + (y.on || y.li ? '<span class="plus on">' + ic('check') + '</span>' : '<button class="plus" type="button" data-a="pastback" data-id="' + esc(y.s.id) + '" aria-label="Put ' + esc(y.s.n) + ' back on your list">' + ic('plus') + '</button>') + '</div>').join('') + '</div>').join('') +
+    (lost ? '<div class="note" style="margin-top:18px">' + (lost === 1 ? 'One more place you typed in was' : lost + ' more places you typed in were') + ' taken off before the app kept this list, so ' + (lost === 1 ? 'its name is' : 'their names are') + ' gone.</div>' : ''), 'Every place so far', 'past', pastSheet);
+}
+function pastBack(ids) { const B = pastBox(); for (const id of ids) { const x = B[id]; if (!x || !x.s || dayWith(id)) continue; const i = S.ideas.find(s => s.id === id); if (i) { delete i.no; continue; } const s = clone(x.s); S.ideas.push({ ...s, st: s.st && s.st !== 'look' ? s.st : s.ll ? 'ok' : s.cat ? 'any' : 'none' }); S.cut = S.cut.filter(c => c.id !== id); } }
 /* The list by who wants what: the owner of this phone first, then the other one, then what you agree on. */
 function wantBlocks(row) {
   const all = allPicked().map(s => ({ s, w: whoOf(s.id) })), me = meNow(), names = [...mates()].sort((a, b) => (b === me) - (a === me)), none = all.filter(x => !x.w.length), pair = all.filter(x => x.w.length > 1);
@@ -829,7 +855,8 @@ function renderIdeas() {
   $('#idrest').innerHTML = planBlock() +
     (allPicked().length && mates().length > 1 ? wantBlocks(row) : '<div class="blk"><h2>Your list</h2>' + (S.ideas.length ? '<div style="margin-top:10px">' + S.ideas.map(row).join('') + '</div>' : '<p class="mute">' + (O ? 'Your days get built from what is here. Add places above, or look through Local picks.' : 'Nothing yet. What you add above lands here, and you can put it on a day whenever you are ready.') + '</p>' + btn('picks', ic('lightbulb') + 'See Local picks', 'style="margin-top:12px"', 'small soft')) + '</div>') +
     (cut.length ? '<div class="blk"><h2>Taken off the plan</h2><div style="margin-top:10px">' + cut.map(row).join('') + '</div></div>' : '') +
-    (O && (S.ideas.length || cut.length || S.days.some(d => !begun(d) && free(d).length)) ? '<div class="blk">' + btn('askwipe', ic('trash-2') + 'Clear everything and start over', '', 'small soft') + '</div>' : '');
+    (O && (S.ideas.length || cut.length || S.days.some(d => !begun(d) && free(d).length)) ? '<div class="blk">' + btn('askwipe', ic('trash-2') + 'Clear everything and start over', '', 'small soft') + '</div>' : '') +
+    (O && Object.keys(pastBox()).length ? '<div class="blk">' + btn('past', ic('clock') + 'Every place so far', '', 'small soft') + '</div>' : '');
   el.scrollTop = top; fillFits();
 }
 const plain = t => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f'’.]/g, ''), SMALL = /^(the|and|for|street|avenue|ave|in|of|on|at|st)$/;
@@ -1232,7 +1259,7 @@ function takeIn() {
 }
 function fromCells() {
   const V = Share.alive(SH.c), n = putVals(S, V), m = world(S).mine; S.todo = n.todo; if (S.set.pace !== n.pace) { S.set.pace = n.pace; E.setPace(n.pace); } shVals = V;
-  for (const d of m.days) if (m.newer[d.id] && hash(d) === m.newer[d.id]) { m.base[d.id] = m.newer[d.id]; delete m.newer[d.id]; } if (!store.set('lz.s', S)) toast('This phone is out of space for the app. The last change may not be kept.');
+  for (const d of m.days) if (m.newer[d.id] && hash(d) === m.newer[d.id]) { m.base[d.id] = m.newer[d.id]; delete m.newer[d.id]; } if (!store.set('lz.s', S)) toast('This phone is out of space for the app. The last change may not be kept.'); keepPast();
 }
 /* One line on what the other person did: who, what, and which day. */
 function sayChanges(ch) {
@@ -1251,7 +1278,7 @@ async function netUp() {
   net = Share.net({ pk: shKeys.pk, dev: SH.dev, relays: TRIP.relays, since: () => { const l = linked() ? Object.values(SH.who).map(x => x.at || 0) : []; return l.length ? Math.min(...l) + 1 : 0; }, onNote: heard, onState: st => { shSt = st; if (linked() && st.stored && st.note === noteId && SH.dirty && SH.wait === SH.t) { SH.dirty = 0; saveSH(); } if (waiting4) waiting4(); shareLine(); } }); net.start();
 }
 async function shareStart() { // at every start, once it has been turned on
-  if (!canShare()) return; SH = store.get('lz.sh'); if (!linked()) { SH = null; return; } noteMine(); try { await netUp(); if (SH.dirty || Date.now() / 1000 - SH.sent > 43200) tell(); } catch (e) { net = null; }
+  if (!canShare()) return; SH = store.get('lz.sh'); if (!linked()) { SH = null; return; } keepPast(); noteMine(); try { await netUp(); if (SH.dirty || Date.now() / 1000 - SH.sent > 43200) tell(); } catch (e) { net = null; }
 }
 const shareWake = () => { if (!linked() || !net) return; net.again(); if (SH.dirty) tellSoon(300); };
 const ago = t => { const m = Math.round((Date.now() - t) / 6e4); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : plural(Math.round(m / 1440), 'day') + ' ago'; };
@@ -1311,7 +1338,7 @@ function renderTrip() {
     fold('bak', 'Backup', 'Keep a copy of your plan', '<p class="mute">' + (linked() ? 'Your plan is on this phone and the one you share with.' : 'Everything you change lives on this phone.') + ' Copy a backup into a note now and then. Photos are not in it, so save each day as a picture from Journal.</p><div class="rowb">' + btn('backup', ic('copy') + 'Copy a backup', '', 'small soft') + btn('restore', 'Bring one in', '', 'small soft') + '</div>') +
     fold('priv', 'What leaves your phone', 'And what never does', '<p class="mute">' + (PREVIEW ? 'Nothing. This is the try-out copy.' : 'The start and end of a walk go to a free OpenStreetMap routing server. Places you look up go to its search, in New York to the city\'s own restaurant list, and when those have nothing to the two cities\' address lookups and Wikipedia. The map loads pictures of the area on screen. Train times come from the MTA and the forecast from Open-Meteo, or the National Weather Service when that does not answer. ' + (linked() ? 'While you share, a scrambled copy of the plan and the list goes to the other phone through a few free public servers that cannot read it. Codes, photos and notes stay here.' : 'Your plan, codes, photos and notes stay here.')) + '</p>') +
     (HOSTED ? mrow('gauge', 'Test this phone', 'Checks maps, directions, trains and the rest', 'tab', 'data-t="check"') + mrow('lock', 'Lock this phone', 'It asks for the passcode again', 'asklock') : '') +
-    mrow('rotate-ccw', own() ? 'Empty our days' : 'Put back the original plan', own() ? 'Every stop goes back on your list' : 'Undoes every change to the suggested plan', 'resetall') + (own() ? mrow('trash-2', 'Start over', 'Empties your list and your days. Bookings stay', 'askwipe') : '') + '</section></div>';
+    mrow('rotate-ccw', own() ? 'Empty our days' : 'Put back the original plan', own() ? 'Every stop goes back on your list' : 'Undoes every change to the suggested plan', 'resetall') + (own() ? mrow('trash-2', 'Start over', 'Empties your list and your days. Bookings stay', 'askwipe') : '') + (Object.keys(pastBox()).length ? mrow('clock', 'Every place so far', 'What you added, and what you took off again', 'past') : '') + '</section></div>';
   if (openTk) { const t = $('#tk-' + openTk); openTk = null; if (t) { el.scrollTop = t.offsetTop - 70; return; } } el.scrollTop = top;
 }
 let tripBack = 'today';
@@ -1392,6 +1419,9 @@ const A = {
   newer: b => { const id = b.dataset.d, o = TRIP.days.find(d => d.id === id); mutate('Updated ' + o.name, () => { setDay(clone(o)); S.base[id] = hash(o); delete S.newer[id]; }); }, nonewer: b => { const id = b.dataset.d; S.base[id] = S.newer[id]; delete S.newer[id]; save(); render(); },
   homenow: () => { const d = dayOf(now().date), o = live(d), h = here(), t = now().min, prev = nav && nav.id === '_back' ? nav.from : h && !sim ? { id: '_here', n: 'where you are', ll: h.ll } : o.at ? stopById(o.at.id) : o.from, leg = E.leg(prev, { ...d.stay, k: 'bed' }, TRIP, t); startNav({ day: d, o, prev, to: d.stay, leg, dep: t, arr: t + leg.m, back: true, next: true }); },
   home: () => { goneHome(dayOf(now().date)); nav = null; render(); },
+  past: pastSheet, pastback: b => { const x = pastBox()[b.dataset.id]; if (!x) return; mutate(x.s.n + ' is back on your list', () => pastBack([x.s.id]), { quiet: true }); pastSheet(); },
+  pastall: () => { const l = pastLists().off; closeSheet(); tab = 'ideas'; ideaView = 'list'; mutate(plural(l.length, 'place') + ' back on your list', () => pastBack(l.map(x => x.s.id)), { quiet: true }); },
+  pastcopy: () => { const t = pastLists().by.map(([n, x]) => n + ' (' + x.length + ')\n' + x.map(y => '- ' + y.s.n + ((y.s.who || []).length ? ', ' + y.s.who.join(' and ') : '') + (y.on || y.li ? '' : ' (taken off)')).join('\n')).join('\n\n'), done = () => toast('Copied. Paste it anywhere.'); if (navigator.clipboard) navigator.clipboard.writeText(t).then(done, () => sheet('<textarea style="height:260px" readonly>' + esc(t) + '</textarea>', 'Copy the list')); else sheet('<textarea style="height:260px" readonly>' + esc(t) + '</textarea>', 'Copy the list'); },
   undo: doUndo, out: b => { const d = dayOf(now().date), t = +b.dataset.v; progFor(d.date).out = true; mutate(t - now().min < 5 ? 'Off you go' : 'Heading out at ' + E.clock(t), () => { d.go = t; }); }, remorning: () => { progFor(now().date).out = false; save(); render(); },
   add: b => addSheet(b.dataset.d, null), addat: b => addSheet(b.dataset.d, b.dataset.i), pick: b => { const c = cand[+b.dataset.i]; insertStop(c.s, c.v); },
   hit: b => { const f = found[+b.dataset.i], x = add.kind && add.hits && add.hits[+b.dataset.i]; if (add.swap) { const id = add.swap; add.swap = null; mutate('Now at ' + (f.a || f.n), () => withStop(id, s => { s.ll = f.ll; s.a = f.a; s.via = null; delete s.out; delete s.pts; if (f.hours) { s.hours = f.hours; s.hn = f.hn; } })); return stepBack(); } if (add.idea) { const s = S.ideas.find(x => x.id === add.idea); if (s) { Object.assign(s, { a: [f.n.toLowerCase() === s.n.toLowerCase() ? '' : f.n, f.a].filter(Boolean).join(', '), ...facts(f), st: 'ok', guess: false }, s.say || {}); save(); render(); } return ideaSheet(add.idea); } draftSheet(x && x.slot !== undefined ? { ...f, slot: x.slot } : f); },
@@ -1447,7 +1477,7 @@ const A = {
   copy: b => (offDay(), copyText(dayById(b.dataset.d))),
   reset: b => { offDay(); if (own()) { const d = dayById(b.dataset.d), l = free(d); return l.length ? mutate(d.name + ' is clear. ' + (l.length === 1 ? 'The stop is' : 'The stops are') + ' back on your list', () => { d.stops = d.stops.filter(P.stays); toList(l); }, { quiet: true }) : toast('There is nothing to clear on ' + d.name + '.'); } const id = b.dataset.d, o = clone(TRIP.days.find(d => d.id === id)); mutate(o.name + ' is back to the original', () => { const ids = new Set(o.stops.map(s => s.id)); for (const d of S.days) if (d.id !== id) d.stops = d.stops.filter(s => !ids.has(s.id)); S.cut = S.cut.filter(c => !ids.has(c.id)); setDay(o); S.base[id] = hash(o); delete S.newer[id]; TRIP.suggest.forEach(s => { if (s.day === id) delete S.off[s.id]; }); }); },
   askwipe: () => { const n = new Set([...S.ideas, ...S.cut, ...S.days.filter(d => !begun(d)).flatMap(free)].map(s => s.id)).size, on = S.days.some(begun); if (!n) return toast('It is already empty. Only your bookings are here.');
-    sheet('<p style="margin-top:4px">This takes ' + (n === 1 ? 'the one place' : 'all ' + n + ' places') + ' off your list and your days' + (linked() ? ', on both phones' : '') + '.</p><p style="margin-top:10px">Your flights, hotels and train stay, and so do your confirmation codes, photos and notes.' + (on ? ' Days that have already started stay as they are.' : '') + '</p><div class="rowb" style="margin-top:16px">' + btn('wipe', 'Clear it all') + btn('close', 'Keep it', '', 'soft') + '</div>', 'Start over?'); },
+    sheet('<p style="margin-top:4px">This takes ' + (n === 1 ? 'the one place' : 'all ' + n + ' places') + ' off your list and your days' + (linked() ? ', on both phones' : '') + '.</p><p style="margin-top:10px">Your flights, hotels and train stay, and so do your confirmation codes, photos and notes. If you want a place back later, it is under Every place so far.' + (on ? ' Days that have already started stay as they are.' : '') + '</p><div class="rowb" style="margin-top:16px">' + btn('wipe', 'Clear it all') + btn('close', 'Keep it', '', 'soft') + '</div>', 'Start over?'); },
   wipe: () => { closeSheet(); fitSoon = false; stopWalk(); nav = null; tab = 'ideas'; ideaView = 'list'; mutate('All clear. Your bookings are still here', () => { Object.assign(S, bare(), { cut: [], ideas: [] }); S.one = 4; }, { quiet: true }); $('#v-ideas').scrollTop = 0; },
   resetall: () => own() ? mutate('Only your bookings are left. The rest is back on your list', () => { const l = S.days.filter(d => !begun(d)).flatMap(free), b = bare(); Object.assign(S, b, { cut: S.cut }); toList(l); }, { quiet: true }) : mutate('The original plan is back', () => { S.days = clone(TRIP.days); S.cut = []; S.off = {}; S.newer = {}; S.base = fresh().base; }),
   todo: b => { S.todo[b.dataset.id] = !S.todo[b.dataset.id]; save(); render(); }, pace: b => { S.set.pace = +b.dataset.v; save(); E.setPace(S.set.pace); render(); }, backup, restore: () => sheet('<textarea id="rs" style="height:180px" placeholder="Paste the backup here"></textarea><div style="margin-top:12px">' + btn('dorestore', 'Bring it in') + '</div><p class="mute" style="margin-top:10px">This replaces the plan on this phone.</p>', 'Bring in a backup'), dorestore: () => restore($('#rs').value),
@@ -1536,7 +1566,7 @@ async function start(t) {
   TRIP = t; E.setGeo(t.geo); E.words = inWords; P.bars = new Set(t.bars || []); X.load(t.transit); X.paths(t.paths); RT = store.get('lz.rt2') || {}; const s = store.get('lz.s'); S = s && s.days && s.v === 2 ? adopt({ ...fresh(), one: 0, ...s, set: { ...fresh().set, ...s.set } }) : fresh(); oldPhone(); E.setPace(S.set.pace); applyLook(); applySnow(); const first = !s; save();
   try { photos = J.ok() ? await J.all() : []; } catch (e) { photos = []; }
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-  $('#lock').hidden = true; $('#app').hidden = false; render(); weather(); notices(); stairs().then(() => sleep(2500)).then(topUp); lookUp(); shareStart(); const ask = () => { if (first && canShare() && (TRIP.who || []).length) together(true); }; if (seen('tour') || dayOf(nyNow().date) && !first) ask(); else { tourThen = ask; howto(0); }
+  $('#lock').hidden = true; $('#app').hidden = false; keepPast(); render(); weather(); notices(); stairs().then(() => sleep(2500)).then(topUp); lookUp(); shareStart(); const ask = () => { if (first && canShare() && (TRIP.who || []).length) together(true); }; if (seen('tour') || dayOf(nyNow().date) && !first) ask(); else { tourThen = ask; howto(0); }
   setInterval(() => { if (document.hidden) return; const quiet = $('#sheet').hidden && !$('.drag') && $('#viewer').hidden && !pressing; if (quiet && tab === 'today') { renderToday(); paint(); } else if (quiet && tab === 'plan') renderPlan(); if (tab === 'go' && nav && curSeg() && curSeg().r) { loadTrains(curSeg()); goPanel(); } }, 15000);
   document.addEventListener('visibilitychange', () => { if (document.hidden) { sleptAt = Date.now(); if (linked()) { noteMine(); if (SH.dirty) tell(); } } else if (sleptAt && Date.now() - sleptAt > 8000) shareWake(); if (!document.hidden) { if ($('#sheet').hidden && tab !== 'trip' && $('#viewer').hidden) render(); weather(); notices(); topUp(); lookUp(); } }); addEventListener('online', () => { lookUp(); topUp(); notices(); shareWake(); });
   if (HOSTED && dayOf(nyNow().date) && navigator.permissions && navigator.permissions.query) navigator.permissions.query({ name: 'geolocation' }).then(p => p.state === 'granted' && startGPS()).catch(() => {});
