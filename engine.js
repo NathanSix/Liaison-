@@ -35,7 +35,7 @@ E.ways = (a, b, trip, t) => {
   const w = {}, d = E.miles(from, to), pair = trip.legs[a.id + '>' + b.id], port = (trip.ports || []).find(p => E.miles(p.ll, p.to ? to : from) < 1.6);
   const near = d < 0.02;
   if (pair) w.set = { ...pair, set: true };
-  else if (near) w.walk = { m: b.k === 'plane' || b.k === 'train' || a.id === b.id ? 0 : 1, mode: 'walk', mi: 0, segs: [] };
+  else if (near) w.walk = { m: b.k === 'plane' || b.k === 'train' || a.id === b.id || b.ob ? 0 : 1, mode: 'walk', mi: 0, segs: [] };
   else if (port && d > 3) {                         // airports: a fixed stretch, then the normal way from its city end
     const gate = { id: '_gate', n: port.gate[0], ll: port.gate[1] }, city = port.to ? E.leg(a, { ...gate, k: 'x' }, trip, t) : E.leg(gate, { ...b, via: null }, trip, t + port.m);
     if (city.mode !== 'far') w.set = { m: port.m + city.m, mode: 'train', mi: city.mi, set: true, segs: port.to ? [...city.segs, ...port.segs] : [...port.segs, ...city.segs] };
@@ -151,8 +151,14 @@ const travel = r => r.rows.reduce((a, x) => a + (x.leg ? x.leg.m : 0), 0) + (r.b
 const starts = r => Object.fromEntries(r.rows.map(x => [x.id, x.start]));
 const slipOf = (a, b) => { const s = starts(a); return b.rows.reduce((n, x) => n + (s[x.id] != null ? Math.max(0, x.start - s[x.id]) : 0), 0) + (a.back && b.back ? Math.max(0, b.back.t - a.back.t) * .2 : 0); };
 const meals = (r, row) => { let p = 0; for (const x of r.rows) if (x !== row && x.s.k === 'food' && Math.abs(x.start - row.start) < 100) p += 25; return p; };
-E.sealed = (prev, next) => !!(prev && next && (prev.flex && next.fix || next.flex && next.k === 'plane' && prev.k === 'train' || (prev.k === 'plane' || prev.k === 'train' && prev.fix) && next.k === 'bed')); // no gap worth filling here
+E.sealed = (prev, next) => !!(prev && next && (prev.seal === next.id || prev.flex && next.fix || next.flex && next.k === 'plane' && prev.k === 'train' || (prev.k === 'plane' || prev.k === 'train' && prev.fix) && next.k === 'bed')); // no gap worth filling here
 
+/* The best place for stops that belong together, no later than position hi: the fewest problems first, then the least travel and waiting. */
+E.block = (day, trip, list, hi = day.stops.length, o = {}) => {
+  let best = null; for (let i = 0; i <= hi; i++) { const prev = i ? day.stops[i - 1] : day.start; if (E.miles(outOf(prev), list[0].ll) > 25 || E.sealed(prev, day.stops[i])) continue;
+    const d = { ...day, stops: [...day.stops.slice(0, i), ...clone(list), ...day.stops.slice(i)] }, r = E.run(d, trip, o), v = badness(r) * 1000 + travel(r) + r.rows.reduce((a, x) => a + (x.trimmed || 0) * 2 + (x.s.fix || x.s.flex ? 0 : x.wait * .3), 0); if (!best || v < best.v) best = { v, i, day: d, run: r }; }
+  return best;
+};
 /* What a day looks like with a stop put in at position i. */
 E.insertAt = (day, trip, stop, i, o = {}, base) => {
   base = base || E.run(day, trip, o); const ns = clone(stop), d = { ...day, stops: [...day.stops.slice(0, i), ns, ...day.stops.slice(i)] }, r = E.run(d, trip, o), row = r.rows.find(x => x.id === ns.id), was = starts(base);
@@ -222,7 +228,9 @@ E.solve = (day, trip, o = {}, others = []) => {
   const sh = shave(day); if (sh && sh.ch.length > 1) add(16 + sh.ch.length * 2, 'Trim ' + sh.ch.length + ' stops a little', 'Cut ' + sh.text + '.', sh.day);
   // a stop that would be closed: go earlier
   for (const x of base.issues.filter(x => x.type === 'closed')) {
-    const s = day.stops.find(z => z.id === x.id), b = E.bestInsert(without([s.id]), trip, { ...s, t: s.tm === 'at' ? s.t : null }, o);
+    const s = day.stops.find(z => z.id === x.id), k = day.stops.indexOf(s), two = s.seal && day.stops[k + 1] && day.stops[k + 1].id === s.seal ? [s, day.stops[k + 1]] : null;
+    if (two) { const b = !done.size && !atId && E.block(without(two.map(z => z.id)), trip, two, k, o); if (b && b.i < k) add(6, (s.ob ? 'Check out at ' : 'Go at ') + E.clock(b.run.rows.find(z => z.id === s.id).start) + ' instead', s.ob ? 'Drop the bags first. The rest of the day follows from there.' : '', b.day); continue; }
+    const b = E.bestInsert(without([s.id]), trip, { ...s, t: s.tm === 'at' ? s.t : null }, o);
     if (b && b.issues.length === 0) add(12, 'Go to ' + s.n + ' at ' + E.clock(b.start) + ' instead', b.after ? 'Right after ' + b.after.n + '.' : '', b.day);
   }
   // drop or move one
@@ -263,6 +271,7 @@ E.issueText = (x, day) => {
   const s = day.stops.find(z => z.id === x.id) || {}, as = E.words(s);
   if (x.type === 'miss') return 'You would get to ' + as + ' ' + E.span(x.by) + ' too late.';
   if (x.type === 'late') return 'You would be ' + E.span(x.by) + ' late for ' + as + '.';
+  if (x.type === 'closed' && s.ob) return 'Check-out is by ' + E.clock(E.hours(s, day.dow)[1]) + '. You are ' + E.span(x.by) + ' over.';
   if (x.type === 'closed') return s.n + ' would be closing. You are ' + E.span(x.by) + ' over.';
   if (x.type === 'dayoff') return s.n + ' is closed on ' + day.name + '.';
   if (x.type === 'back') return 'You would be back ' + E.span(x.by) + ' past ' + E.clock(day.by) + '.';
@@ -275,6 +284,7 @@ E.breakText = (x, day, when) => {
   if (x.type === 'miss') return w + 'you risk missing ' + as + '.';
   if (x.type === 'late') return w + 'you are late for ' + as + '.';
   if (x.type === 'back') return w + 'you get back after ' + E.clock(day.by) + '.';
+  if (s.ob) return w + 'you miss check-out.';
   return w + 'you run into closing time at ' + as + '.';
 };
 /* Starting times that changed between two runs, as {id: old start}. */
