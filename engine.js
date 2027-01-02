@@ -150,7 +150,8 @@ E.breaks = (day, trip, o, slack) => E.run(day, trip, { ...o, hold: slack + 5 }).
 const travel = r => r.rows.reduce((a, x) => a + (x.leg ? x.leg.m : 0), 0) + (r.back ? r.back.leg.m : 0);
 const starts = r => Object.fromEntries(r.rows.map(x => [x.id, x.start]));
 const slipOf = (a, b) => { const s = starts(a); return b.rows.reduce((n, x) => n + (s[x.id] != null ? Math.max(0, x.start - s[x.id]) : 0), 0) + (a.back && b.back ? Math.max(0, b.back.t - a.back.t) * .2 : 0); };
-const meals = (r, row) => { let p = 0; for (const x of r.rows) if (x !== row && x.s.k === 'food' && Math.abs(x.start - row.start) < 100) p += 25; return p; };
+E.taste = null; // the planner knows better: how well a food stop sits in a day, in minutes of detour it would be worth avoiding
+const meals = (r, row) => { if (E.taste) return E.taste(r, row); let p = 0; for (const x of r.rows) if (x !== row && x.s.k === 'food' && Math.abs(x.start - row.start) < 100) p += 25; return p; };
 E.sealed = (prev, next) => !!(prev && next && (prev.seal === next.id || prev.flex && next.fix || next.flex && next.k === 'plane' && prev.k === 'train' || (prev.k === 'plane' || prev.k === 'train' && prev.fix) && next.k === 'bed')); // no gap worth filling here
 
 /* The best place for stops that belong together, no later than position hi: the fewest problems first, then the least travel and waiting. */
